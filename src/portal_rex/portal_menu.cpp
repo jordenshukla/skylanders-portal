@@ -3613,6 +3613,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   }
 
   void SwitchTab(int delta) {
+    // SkyLocke: the shop's tab is left of the first one.
+    if (delta < 0 && tab_ == 0 && run::SkyLockeOn()) {
+      OpenShop();
+      return;
+    }
     const size_t count = library_.tabs().size();
     if (!count) return;
     tab_ = (tab_ + count + delta) % count;
@@ -4573,9 +4578,25 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     const ImVec2 grid0{prev1.x + S(36), p0.y + S(100)};
     const ImVec2 grid1{p1.x - S(38), p1.y - S(86)};
 
-    // Category tabs: Recent, the games, Items.
+    // Category tabs: Recent, the games, Items; in SkyLocke the shop first, with the wallet.
     float tx = grid0.x;
     const float tab_h = S(46);
+    if (run::SkyLockeOn()) {
+      char label[64];
+      std::snprintf(label, sizeof(label), "%s  %u", T(Text::kShopButton), unsigned(run::Credits()));
+      const ImVec2 ts = TextSize(BoldFont(), S(22), label);
+      const float r = S(11);
+      const ImVec2 a{tx, grid0.y}, b{tx + ts.x + r * 2 + S(50), grid0.y + tab_h};
+      const bool hover = ImGui::IsMouseHoveringRect(a, b);
+      GradientRect(dl, a, b, Rgba(150, 96, 20, 240), Rgba(96, 54, 10, 240), S(23));
+      dl->AddRect(a, b, hover ? Rgba(255, 240, 190) : kGold, S(23), 0, S(2));
+      const ImVec2 coin{a.x + S(18) + r, a.y + tab_h / 2};
+      dl->AddCircleFilled(coin, r, kGold, 20);
+      dl->AddCircle(coin, r * 0.66f, Rgba(190, 140, 40), 20, S(1.5f));
+      Label(dl, BoldFont(), S(22), {coin.x + r + S(10), CapCentredY(a.y + tab_h / 2, S(22))}, kGold, label);
+      if (hover && ImGui::IsMouseClicked(0) && state_ == State::kBrowsing) OpenShop();
+      tx = b.x + S(12);
+    }
     for (size_t t = 0; t < library_.tabs().size(); ++t) {
       const std::string& title = library_.tabs()[t].title;
       const ImVec2 ts = TextSize(BoldFont(), S(22), title);
