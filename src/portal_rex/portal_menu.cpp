@@ -254,6 +254,32 @@ enum class Text {
   kNewRunDone,
   kTiredStays,
   kLevelFreed,
+  kNuzlocke,
+  kNuzlockeInfo,
+  kFallen,
+  kFallenNow,
+  kReviveLast,
+  kReviveLastInfo,
+  kRevived,
+  kNewRunNuzlockeInfo,
+  kSkyLocke,
+  kSkyLockeInfo,
+  kShop,
+  kShopInfo,
+  kCredits,
+  kStarterPick,
+  kToyStore,
+  kBargainBin,
+  kClaw,
+  kClawInfo,
+  kClawGrab,
+  kClawWon,
+  kClawMissed,
+  kNotEnough,
+  kShopBought,
+  kFree,
+  kRunOver,
+  kNewRunSkyLockeInfo,
   kCount,
 };
 
@@ -406,6 +432,32 @@ constexpr const char* kEnglish[] = {
     "New run: only the starters are unlocked.",
     "%s is out of health: back in the next level.",
     "Level finished, new in the run: %s",
+    "Nuzlocke",
+    "A Skylander out of health has fallen for good (all six games)",
+    "FALLEN",
+    "%s has fallen. Farewell!",
+    "Revive the last fallen",
+    "Undo a knockout that shouldn't have counted: %s",
+    "%s is back in the run.",
+    "Every fallen Skylander comes back: a fresh run in all six games",
+    "SkyLocke",
+    "A Nuzlocke with shops: the coins you pick up buy your Skylanders",
+    "SkyLocke shop",
+    "%u credits: Toy Store, Bargain Bin, claw machine",
+    "Credits: %u",
+    "Free starter",
+    "Toy Store",
+    "Bargain Bin",
+    "Test your luck: %u credits a try",
+    "Start the claw, then press again to grab",
+    "Press to grab!",
+    "The claw grabbed %s!",
+    "The claw came up empty.",
+    "Not enough credits.",
+    "%s joins your team!",
+    "Free",
+    "Your SkyLocke run is over: nobody is left standing.",
+    "Nothing owned, nobody fallen, an empty wallet: a fresh run in all six games",
 };
 constexpr const char* kGerman[] = {
     "MAGISCHES PORTAL",
@@ -567,6 +619,32 @@ constexpr const char* kGerman[] = {
     "Neuer Durchlauf: Nur die Starter sind freigeschaltet.",
     "%s ist ersch\xC3\xB6pft: im n\xC3\xA4" "chsten Level wieder dabei.",
     "Level geschafft, neu im Durchlauf: %s",
+    "Nuzlocke",
+    "Ein ersch\xC3\xB6pfter Skylander ist f\xC3\xBCr immer gefallen (alle sechs Spiele)",
+    "GEFALLEN",
+    "%s ist gefallen. Lebewohl!",
+    "Den zuletzt Gefallenen zur\xC3\xBC" "ckholen",
+    "Ein K.o., der nicht h\xC3\xA4tte z\xC3\xA4hlen sollen: %s",
+    "%s ist wieder im Durchlauf.",
+    "Jeder gefallene Skylander kommt zur\xC3\xBC" "ck: ein neuer Durchlauf in allen sechs Spielen",
+    "SkyLocke",
+    "Ein Nuzlocke mit L\xC3\xA4" "den: Deine M\xC3\xBCnzen kaufen deine Skylander",
+    "SkyLocke-Laden",
+    "%u Credits: Spielzeugladen, W\xC3\xBC" "htisch, Greifautomat",
+    "Credits: %u",
+    "Gratis-Starter",
+    "Spielzeugladen",
+    "W\xC3\xBChltisch",
+    "Versuch dein Gl\xC3\xBC" "ck: %u Credits pro Versuch",
+    "Greifer starten, dann noch mal dr\xC3\xBC" "cken zum Greifen",
+    "Dr\xC3\xBC" "cken zum Greifen!",
+    "Der Greifer hat %s erwischt!",
+    "Der Greifer kam leer zur\xC3\xBC" "ck.",
+    "Nicht genug Credits.",
+    "%s ist jetzt in deinem Team!",
+    "Gratis",
+    "Dein SkyLocke-Durchlauf ist vorbei: Keiner steht mehr.",
+    "Nichts im Besitz, keiner gefallen, leeres Konto: ein neuer Durchlauf in allen sechs Spielen",
 };
 static_assert(std::size(kEnglish) == size_t(Text::kCount));
 static_assert(std::size(kGerman) == size_t(Text::kCount));
@@ -3780,11 +3858,35 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   // --- options ---
 
   struct OptionRow {
-    enum class Kind { kLeave, kGame, kOwnedOnly, kSoulGemRun, kTeamSize, kNewRun } kind;
+    enum class Kind {
+      kLeave, kGame, kOwnedOnly, kSoulGemRun, kTeamSize, kNuzlocke, kSkyLocke, kShop, kReviveLast, kNewRun,
+      // The SkyLocke shop's page (shop_open_): back, the wallet, an offer, the claw machine.
+      kShopBack, kCredits, kOffer, kClaw
+    } kind;
     std::string game;
+    // kOffer: which shop, and what it offers.
+    portal::skylocke::Shop shop = portal::skylocke::Shop::kStore;
+    run::Offer offer;
   };
 
+  // The SkyLocke shop's page: the options panel shows it instead of the options while open.
+  std::vector<OptionRow> ShopRows() const {
+    namespace sl = portal::skylocke;
+    std::vector<OptionRow> rows;
+    rows.push_back({OptionRow::Kind::kShopBack, {}});
+    rows.push_back({OptionRow::Kind::kCredits, {}});
+    const std::vector<run::Offer> starters = run::ShopOffers(sl::Shop::kStarter);
+    for (const run::Offer& offer : starters) rows.push_back({OptionRow::Kind::kOffer, {}, sl::Shop::kStarter, offer});
+    if (!starters.empty()) return rows;  // the free pick first, the shops after it
+    for (const auto shop : {sl::Shop::kStore, sl::Shop::kBargain}) {
+      for (const run::Offer& offer : run::ShopOffers(shop)) rows.push_back({OptionRow::Kind::kOffer, {}, shop, offer});
+    }
+    rows.push_back({OptionRow::Kind::kClaw, {}});
+    return rows;
+  }
+
   std::vector<OptionRow> OptionRows() const {
+    if (shop_open_) return ShopRows();
     std::vector<OptionRow> rows;
     // Leaving only means something for a second player: player 1 alone would just be asked for a
     // Skylander again.
@@ -3797,7 +3899,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     // a random order (the owner's conditions); both hold since the Subspace bundle (2026-11-29).
     rows.push_back({OptionRow::Kind::kSoulGemRun, {}});
     rows.push_back({OptionRow::Kind::kTeamSize, {}});
-    if (REXCVAR_GET(run_soul_gems)) rows.push_back({OptionRow::Kind::kNewRun, {}});
+    rows.push_back({OptionRow::Kind::kNuzlocke, {}});
+    rows.push_back({OptionRow::Kind::kSkyLocke, {}});
+    if (run::SkyLockeOn()) rows.push_back({OptionRow::Kind::kShop, {}});
+    if (run::PermadeathOn() && run::FallenCount() > 0) rows.push_back({OptionRow::Kind::kReviveLast, {}});
+    if (REXCVAR_GET(run_soul_gems) || run::PermadeathOn()) rows.push_back({OptionRow::Kind::kNewRun, {}});
     return rows;
   }
 
@@ -3807,12 +3913,31 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   void OpenOptions() {
     option_ = 0;
+    shop_open_ = false;
+    claw_since_.reset();
+    run::FlushCredits();
     state_ = State::kOptions;
+  }
+
+  // Leaves the shop's page for the options, on the shop's row.
+  void CloseShop() {
+    shop_open_ = false;
+    claw_since_.reset();  // a claw left swinging is a try lost
+    const std::vector<OptionRow> rows = OptionRows();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i].kind == OptionRow::Kind::kShop) option_ = i;
+    }
   }
 
   void HandleOptions(const Actions& a) {
     const std::vector<OptionRow> rows = OptionRows();
+    if (shop_open_ && a.back) {
+      CloseShop();
+      return;
+    }
     if (a.back || a.options) {
+      shop_open_ = false;
+      claw_since_.reset();
       state_ = State::kBrowsing;
       return;
     }
@@ -3852,6 +3977,72 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
         // Off, 1, 2, ... 6, off again.
         SetOption("run_team_size", std::to_string((REXCVAR_GET(run_team_size) + 1) % 7));
         REXLOG_INFO("Portal menu: team size per level {}", REXCVAR_GET(run_team_size));
+        break;
+      case OptionRow::Kind::kNuzlocke:
+        SetOption("run_nuzlocke", REXCVAR_GET(run_nuzlocke) ? "false" : "true");
+        REXLOG_INFO("Portal menu: Nuzlocke {} ({} fallen)", REXCVAR_GET(run_nuzlocke) ? "on" : "off",
+                    run::FallenCount());
+        break;
+      case OptionRow::Kind::kSkyLocke:
+        SetOption("run_skylocke", run::SkyLockeOn() ? "false" : "true");
+        REXLOG_INFO("Portal menu: SkyLocke {} ({} credits)", run::SkyLockeOn() ? "on" : "off", run::Credits());
+        break;
+      case OptionRow::Kind::kShop:
+        run::FlushCredits();
+        shop_open_ = true;
+        option_ = 0;
+        return;
+      case OptionRow::Kind::kShopBack:
+        CloseShop();
+        return;
+      case OptionRow::Kind::kCredits:
+        return;
+      case OptionRow::Kind::kOffer: {
+        char line[256];
+        switch (run::Buy(row.shop, row.offer.name)) {
+          case run::BuyResult::kBought:
+            std::snprintf(line, sizeof(line), T(Text::kShopBought), row.offer.name.c_str());
+            ShowToast(line, 3.5f);
+            break;
+          case run::BuyResult::kNotEnough:
+            ShowToast(T(Text::kNotEnough), 2.5f);
+            return;
+          case run::BuyResult::kGone:
+            break;
+        }
+        // The rows changed (the starter's pick opens the shops): stay in the list.
+        option_ = std::min(option_, OptionRows().size() - 1);
+        RebuildLibrary();
+        return;
+      }
+      case OptionRow::Kind::kClaw: {
+        if (!claw_since_) {
+          if (!run::PayClaw()) {
+            ShowToast(T(Text::kNotEnough), 2.5f);
+            return;
+          }
+          claw_since_ = Clock::now();
+          return;
+        }
+        const double seconds = std::chrono::duration<double>(Clock::now() - *claw_since_).count();
+        claw_since_.reset();
+        const std::string prize = run::ClawStopped(portal::skylocke::ClawPosition(seconds, run::Round()));
+        if (prize.empty()) {
+          ShowToast(T(Text::kClawMissed), 2.5f);
+          return;
+        }
+        char line[256];
+        std::snprintf(line, sizeof(line), T(Text::kClawWon), prize.c_str());
+        ShowToast(line, 3.5f);
+        RebuildLibrary();
+        return;
+      }
+      case OptionRow::Kind::kReviveLast:
+        if (const std::string name = run::ReviveLast(); !name.empty()) {
+          char line[256];
+          std::snprintf(line, sizeof(line), T(Text::kRevived), name.c_str());
+          ShowToast(line, 3.5f);
+        }
         break;
       case OptionRow::Kind::kNewRun:
         run::NewRun();
@@ -3899,7 +4090,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     const bool roomy = row_h >= S(58);
     ImVec2 a, b;
     DrawOverlayPanel(dl, area0, area1, {S(660), S(96) + rows.size() * (row_h + S(8))}, a, b);
-    Label(dl, BoldFont(), S(28), {a.x + S(28), a.y + S(22)}, kGold, T(Text::kOptions));
+    Label(dl, BoldFont(), S(28), {a.x + S(28), a.y + S(22)}, kGold, T(shop_open_ ? Text::kShop : Text::kOptions));
     for (size_t i = 0; i < rows.size(); ++i) {
       const OptionRow& row = rows[i];
       const ImVec2 r0{a.x + S(24), a.y + S(78) + i * (row_h + S(8))};
@@ -3952,9 +4143,98 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
           Label(dl, BoldFont(), S(23), {r1.x - vs.x - S(24), mid}, size > 0 ? kGold : kDim, value);
           continue;
         }
+        case OptionRow::Kind::kNuzlocke: {
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kWhite, T(Text::kNuzlocke));
+          if (roomy) Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, T(Text::kNuzlockeInfo));
+          on = REXCVAR_GET(run_nuzlocke);
+          break;
+        }
+        case OptionRow::Kind::kSkyLocke: {
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kWhite, T(Text::kSkyLocke));
+          if (roomy) Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, T(Text::kSkyLockeInfo));
+          on = run::SkyLockeOn();
+          break;
+        }
+        case OptionRow::Kind::kShop: {
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kGold, T(Text::kShop));
+          if (roomy) {
+            char line[160];
+            std::snprintf(line, sizeof(line), T(Text::kShopInfo), unsigned(run::Credits()));
+            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, line);
+          }
+          continue;
+        }
+        case OptionRow::Kind::kShopBack:
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), mid}, kWhite, T(Text::kBack));
+          continue;
+        case OptionRow::Kind::kCredits: {
+          char line[96];
+          std::snprintf(line, sizeof(line), T(Text::kCredits), unsigned(run::Credits()));
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kGold, line);
+          if (roomy && run::RunIsOver()) {
+            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, Rgba(230, 80, 80), T(Text::kRunOver));
+          }
+          continue;
+        }
+        case OptionRow::Kind::kOffer: {
+          namespace sl = portal::skylocke;
+          // The element's colour as a bar on the left, the name, the shop and its price on the right.
+          dl->AddRectFilled({r0.x + S(8), r0.y + S(8)}, {r0.x + S(14), r1.y - S(8)}, ElementColor(row.offer.element), S(3));
+          Label(dl, BoldFont(), S(23), {r0.x + S(24), title}, kWhite, row.offer.name);
+          if (roomy) {
+            const std::string where = std::string(T(row.shop == sl::Shop::kStarter ? Text::kStarterPick
+                                                    : row.shop == sl::Shop::kBargain ? Text::kBargainBin
+                                                                                      : Text::kToyStore)) +
+                                      " \xC2\xB7 " + std::string(ElementLabel(row.offer.element));
+            Label(dl, BoldFont(), S(15), {r0.x + S(24), r0.y + S(36)}, kDim, where);
+          }
+          const std::string price = row.offer.price == 0 ? std::string(T(Text::kFree)) : std::to_string(row.offer.price);
+          const bool affordable = row.offer.price <= run::Credits();
+          const ImVec2 ps = TextSize(BoldFont(), S(23), price.c_str());
+          Label(dl, BoldFont(), S(23), {r1.x - ps.x - S(24), mid}, affordable ? kGold : kDim, price);
+          continue;
+        }
+        case OptionRow::Kind::kClaw: {
+          namespace sl = portal::skylocke;
+          char line[128];
+          std::snprintf(line, sizeof(line), T(Text::kClaw), unsigned(sl::kClawPrice));
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kWhite, line);
+          if (roomy) {
+            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, claw_since_ ? kGold : kDim,
+                  T(claw_since_ ? Text::kClawGrab : Text::kClawInfo));
+          }
+          // The claw's rail on the right: the winning zone green, the claw a gold block while it swings.
+          const float bw = S(200), bh = S(14);
+          const ImVec2 b0{r1.x - bw - S(24), r0.y + (row_h - bh) / 2}, b1{b0.x + bw, b0.y + bh};
+          dl->AddRectFilled(b0, b1, Rgba(20, 22, 40, 230), bh / 2);
+          dl->AddRectFilled({b0.x + bw * sl::kClawZoneStart, b0.y}, {b0.x + bw * sl::kClawZoneEnd, b1.y},
+                            Rgba(60, 170, 80), S(3));
+          if (claw_since_) {
+            const double seconds = std::chrono::duration<double>(Clock::now() - *claw_since_).count();
+            const float x = b0.x + bw * sl::ClawPosition(seconds, run::Round());
+            dl->AddRectFilled({x - S(5), b0.y - S(8)}, {x + S(5), b1.y + S(8)}, kGold, S(3));
+          }
+          continue;
+        }
+        case OptionRow::Kind::kReviveLast: {
+          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kGold, T(Text::kReviveLast));
+          if (roomy) {
+            char line[256];
+            std::snprintf(line, sizeof(line), T(Text::kReviveLastInfo), run::LastFallen().c_str());
+            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, line);
+          }
+          continue;
+        }
         case OptionRow::Kind::kNewRun: {
           Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kGold, T(Text::kNewRun));
-          if (roomy) Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, T(Text::kNewRunInfo));
+          // A Nuzlocke alone has no starters to go back to: what the new run brings back instead.
+          const bool nuzlocke_only = REXCVAR_GET(run_nuzlocke) && !REXCVAR_GET(run_soul_gems);
+          if (roomy) {
+            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim,
+                  T(run::SkyLockeOn() ? Text::kNewRunSkyLockeInfo
+                    : nuzlocke_only   ? Text::kNewRunNuzlockeInfo
+                                      : Text::kNewRunInfo));
+          }
           continue;
         }
       }
@@ -4599,6 +4879,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       }
     }
     if (auto owner = TakenBy(character)) DrawTaken(dl, a, b, *owner);
+    // Nuzlocke: fallen for good, drawn instead of the level's red cross and the Soul Gem lock.
+    if (!character.sidekick && run::Fallen(*shown)) {
+      DrawFallen(dl, a, b);
+      return;
+    }
     if (IsTired(shown)) DrawTired(dl, a, b);
     // Companions (sidekicks, traps, vehicles) go on another way and aren't locked (run_rules.h); a
     // creation crystal card by its Imaginators' classes.
@@ -4635,6 +4920,21 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (PillWidth(text, size) > width) size = 12;
     while (text.size() > 3 && PillWidth(text, size) > width) text = text.substr(0, text.size() - 4) + "...";
     Pill(dl, pos, text, trap.villain_id ? Rgba(120, 40, 160, 235) : Rgba(10, 12, 30, 200), kWhite, size);
+  }
+
+  // Fallen in a Nuzlocke run: the card nearly dark, a grey cross and "FALLEN".
+  void DrawFallen(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    dl->AddRectFilled(a, b, Rgba(6, 6, 10, 205), S(12));
+    const float pad = S(26), w = b.x - a.x;
+    const ImVec2 c0{a.x + pad, a.y + pad}, c1{b.x - pad, a.y + w - pad};
+    dl->AddLine(c0, c1, Rgba(150, 150, 160, 200), S(7));
+    dl->AddLine({c1.x, c0.y}, {c0.x, c1.y}, Rgba(150, 150, 160, 200), S(7));
+    const char* text = T(Text::kFallen);
+    const ImVec2 ts = TextSize(BoldFont(), S(16), text);
+    const ImVec2 c{(a.x + b.x) / 2, a.y + w * 0.5f};
+    const ImVec2 q0{c.x - ts.x / 2 - S(10), c.y - S(13)}, q1{c.x + ts.x / 2 + S(10), c.y + S(13)};
+    dl->AddRectFilled(q0, q1, Rgba(40, 40, 48, 240), S(13));
+    Label(dl, BoldFont(), S(16), {c.x - ts.x / 2, c.y - ts.y / 2}, kWhite, text);
   }
 
   // A Skylander out of health in this level: a red cross over its picture and the game's words.
@@ -5556,6 +5856,8 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   Clock::time_point second_start_ = Clock::now();
   bool leave_ = false;
   size_t option_ = 0;
+  bool shop_open_ = false;                         // the options panel shows the SkyLocke shop
+  std::optional<Clock::time_point> claw_since_;  // the claw machine swinging since then
   bool first_frame_ = true;
   bool waiting_for_release_ = true;
   std::optional<ImVec2> mouse_start_;
@@ -6528,6 +6830,15 @@ void PlayerSkylanderTired(uint32_t user) {
       std::erase_if(g_tired_checks, [&](const TiredCheck& check) { return check.key == key; });
       if (g_tired.insert(key).second) {
         REXLOG_INFO("Portal menu: {} is out of health for this level (marked)", FigureName(*sky));
+      }
+      // Nuzlocke (run_rules.h): out of health is for good. Traps, items and companions don't fall
+      // with their Skylander.
+      if (!IsItem(sky) && !IsCompanion(sky) && run::SkylanderFell(*sky)) {
+        char line[256];
+        std::snprintf(line, sizeof(line), T(Text::kFallenNow), std::string(portal::CharacterName(*sky)).c_str());
+        // SkyLocke: the last one standing fell and the wallet buys nobody new.
+        const bool over = run::RunIsOver();
+        ShowToast(over ? T(Text::kRunOver) : line, over ? 8.0f : 4.5f);
       }
     }
   });

@@ -29,9 +29,12 @@
 
 #include "portal/figure_catalog.h"
 #include "portal/figure_stats.h"
+#include "portal/skylocke_logic.h"
 
 REXCVAR_DECLARE(bool, run_soul_gems);
 REXCVAR_DECLARE(int32_t, run_team_size);
+REXCVAR_DECLARE(bool, run_nuzlocke);
+REXCVAR_DECLARE(bool, run_skylocke);
 
 namespace skylanders::run {
 
@@ -93,7 +96,68 @@ bool SoulGemFound(std::string_view skylander, bool from_save = false);
 // file.
 std::vector<std::string> LevelFinished(std::string_view level);
 
-// Starts the run over, for all six games: only the starters. Writes the run file.
+// Nuzlocke (run_nuzlocke): a Skylander out of health has fallen for the rest of the run, in all six
+// games (the run file's fallen list). Locked() and LockedMessage() take a fallen one too, so the
+// portal menu keeps it off and dims its card. Keyed by character, so every version of a fallen
+// Skylander (Legendary, Series 2, ...) has fallen with it.
+
+// Whether `sky` has fallen in this run (false while run_nuzlocke is off). Cheap enough for every card.
+bool Fallen(const portal::SkylanderInfo& sky);
+
+// `sky` ran out of health: true if that made it fall now (Nuzlocke on, a run character, not fallen
+// yet). Writes the run file.
+bool SkylanderFell(const portal::SkylanderInfo& sky);
+
+// Undoes the last death (a knockout that shouldn't have counted): the name brought back, "" if none.
+// Writes the run file.
+std::string ReviveLast();
+
+// The last Skylander that fell ("" if none), and how many have.
+std::string LastFallen();
+size_t FallenCount();
+
+// Whether fallen Skylanders stay off: the Nuzlocke, or SkyLocke (which is one with shops).
+bool PermadeathOn();
+
+// SkyLocke (run_skylocke, portal/skylocke_logic.h has the rules): only owned Skylanders are
+// played, bought with credits from every coin picked up. Locked() takes one not owned too.
+
+// Whether SkyLocke is on.
+bool SkyLockeOn();
+
+// A coin picked up (`amount` gold): into the shared wallet. Any thread, cheap: kept in memory and
+// written with the next purchase, level finish or FlushCredits.
+void AddCredits(uint32_t amount);
+// Writes the credits picked up since the last write. UI thread.
+void FlushCredits();
+// The wallet, with what wasn't written yet.
+uint32_t Credits();
+
+// A shop's offers now (the starter offers only while nothing is owned yet), with their price.
+struct Offer {
+  std::string name;
+  portal::Element element = portal::Element::kNone;
+  uint32_t price = 0;
+};
+std::vector<Offer> ShopOffers(portal::skylocke::Shop shop);
+
+enum class BuyResult { kBought, kNotEnough, kGone };
+// Buys `name` from `shop` (the starter for free, once): the credits go, the Skylander is owned.
+// Writes the run file.
+BuyResult Buy(portal::skylocke::Shop shop, std::string_view name);
+
+// A claw try: true if the credits were there (and are gone now).
+bool PayClaw();
+// The claw stopped at `position`: the Skylander won ("" for a miss or none left). Writes the run file.
+std::string ClawStopped(float position);
+// The shops' round: how fast the claw swings.
+uint32_t Round();
+
+// Whether a SkyLocke run is over: nobody owned is standing and the credits buy nothing.
+bool RunIsOver();
+
+// Starts the run over, for all six games: only the starters, nobody fallen, nothing owned, an empty
+// wallet and new shops. Writes the run file.
 void NewRun();
 
 // The Skylanders freed in this run so far (starters not counted).

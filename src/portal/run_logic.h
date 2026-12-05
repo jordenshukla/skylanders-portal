@@ -40,6 +40,8 @@ std::vector<std::string> SplitList(std::string_view list);
 bool ListHas(std::string_view list, std::string_view name);
 // The list with `name` added at the end.
 std::string ListAdd(std::string_view list, std::string_view name);
+// The list without its last entry; `removed` gets it ("" for an empty list).
+std::string ListRemoveLast(std::string_view list, std::string* removed = nullptr);
 
 // A Soul Gem run as the owner described it (2026-11-13): the starters at first, a Soul Gem found
 // brings its Skylander, and the Skylanders the game has no Soul Gem for come one per level
@@ -62,10 +64,18 @@ size_t RewardCount(size_t left, size_t levels_left);
 
 // The run's state, one for all six games (the Skylanders freed in one game stay free in the next:
 // darkmattereli-hue on #71), kept as text: "open=<names>" and "done=<game>/<level> ..." lines,
-// each a ';' list; other lines are left out.
+// each a ';' list, and "fallen=<names>" in a Nuzlocke run (written only when there is one, so a run
+// file without deaths reads the same in a build from before it); other lines are left out.
 struct RunState {
-  std::string open;  // the Skylanders freed so far: Soul Gems found and level rewards
-  std::string done;  // the levels finished so far, "<game>/<level>"
+  std::string open;    // the Skylanders freed so far: Soul Gems found and level rewards
+  std::string done;    // the levels finished so far, "<game>/<level>"
+  std::string fallen;  // Nuzlocke: the Skylanders out of health in this run, in the order they fell
+  // SkyLocke (skylocke_logic.h), each line written only when set: the Skylanders bought or won, the
+  // shared wallet, the shops' seed and how often they restocked (first level finishes).
+  std::string owned;
+  uint32_t credits = 0;
+  uint32_t seed = 0;
+  uint32_t round = 0;
 };
 RunState ParseRunState(std::string_view text);
 std::string FormatRunState(const RunState& state);
@@ -96,6 +106,10 @@ bool SidekicksAreMinis(std::string_view games);
 // list: each tracker points to its Sensei's ability upgrades, those to the toy (Core of Light #71,
 // 2026-12-02). Also reads run files written before the fix, which kept the code names.
 std::string_view SenseiOfGemCode(std::string_view name);
+// Every character `game` can use (the ones of this game and the games before it, the Minis from
+// Trap Team on; no sidekick figures, vehicles, traps, items or creation crystals), each once, in the
+// catalog's order; every game's for a game not known (SkyLocke's shops, skylocke_logic.h).
+std::vector<std::string> RunCharactersOf(std::string_view game);
 // The Skylanders a first finish can bring in `game`: every character the game can use (the ones of
 // this game and the games before it, the Minis from Trap Team on; no sidekick figures, vehicles,
 // traps, items or creation crystals) without a Soul Gem in it and not a starter, each once, in the

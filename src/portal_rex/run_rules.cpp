@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <atomic>
 
 #include <rex/logging.h>
 
@@ -27,6 +28,14 @@ REXCVAR_DEFINE_INT32(run_team_size, 0, "Portal",
                      "In a level, each player puts on at most this many different Skylanders through "
                      "the portal menu (0: no limit; the hubs don't count)")
     .range(0, 6);
+REXCVAR_DEFINE_BOOL(run_nuzlocke, false, "Portal",
+                    "Nuzlocke: a Skylander that runs out of health has fallen for the rest of the run and the "
+                    "portal menu won't put it on again (one run for all six games, soul_gem_run.txt in the "
+                    "figures folder)");
+REXCVAR_DEFINE_BOOL(run_skylocke, false, "Portal",
+                    "SkyLocke: a Nuzlocke with shops. Only owned Skylanders can be played; the coins every "
+                    "Skylander picks up are shared credits that buy them in the portal menu's shops (one run "
+                    "for all six games, soul_gem_run.txt in the figures folder)");
 REXCVAR_DECLARE(std::string, portal_menu_games);
 REXCVAR_DECLARE(std::string, portal_figures_dir);
 
@@ -151,6 +160,8 @@ struct Cache {
   std::string games;
   bool built = false;
   std::unordered_set<std::string> open_keys;
+  std::unordered_set<std::string> fallen_keys;  // Nuzlocke: the run's fallen characters
+  std::unordered_set<std::string> owned_keys;   // SkyLocke: the run's owned characters
   Clock::time_point games_checked{};  // portal_menu_games looked at (once a second)
   bool sidekicks_are_minis = false;     // this game takes the sidekick figures as Minis (Trap Team on)
 };
@@ -185,6 +196,10 @@ void RefreshOpen() {
     const std::string_view sensei = logic::SenseiOfGemCode(name);
     g_cache.open_keys.insert(logic::NameKey(sensei.empty() ? std::string_view(name) : sensei));
   }
+  g_cache.fallen_keys.clear();
+  for (const std::string& name : logic::SplitList(state.fallen)) g_cache.fallen_keys.insert(logic::NameKey(name));
+  g_cache.owned_keys.clear();
+  for (const std::string& name : logic::SplitList(state.owned)) g_cache.owned_keys.insert(logic::NameKey(name));
   g_cache.sidekicks_are_minis = logic::SidekicksAreMinis(games);
   g_cache.generation = g_file.generation;
   g_cache.games = std::move(games);
@@ -239,7 +254,31 @@ void SetStoryLevels(std::vector<std::string> levels) {
   g_story = std::move(levels);
 }
 
+bool PermadeathOn() { return REXCVAR_GET(run_nuzlocke) || REXCVAR_GET(run_skylocke); }
+
+bool SkyLockeOn() { return REXCVAR_GET(run_skylocke); }
+
+bool Fallen(const portal::SkylanderInfo& sky) {
+  if (!PermadeathOn()) return false;
+  const std::string& key = KeyOf(sky);
+  if (key.empty()) return false;
+  std::lock_guard lock(g_mutex);
+  RefreshOpen();
+  return g_cache.fallen_keys.contains(key);
+}
+
 bool Locked(const portal::SkylanderInfo& sky) {
+  if (Fallen(sky)) return true;
+  // SkyLocke: only the ones bought or won (a Mini's toy is a companion before Trap Team, free).
+  if (SkyLockeOn()) {
+    const std::string& key = KeyOf(sky);
+    if (!key.empty()) {
+      std::lock_guard lock(g_mutex);
+      RefreshOpen();
+      const bool companion = !g_cache.sidekicks_are_minis && logic::IsMiniToy(sky);
+      if (!companion && !g_cache.owned_keys.contains(key)) return true;
+    }
+  }
   if (!REXCVAR_GET(run_soul_gems)) return false;
   const std::string& key = KeyOf(sky);
   if (key.empty()) return false;
@@ -258,6 +297,19 @@ bool Locked(const portal::SkylanderInfo& sky) {
 bool LockedMessage(const portal::SkylanderInfo& sky, bool german, std::string& why) {
   if (!Locked(sky)) return false;
   const std::string name(portal::CharacterName(sky));
+  if (Fallen(sky)) {
+    why = german ? fmt::format("{} ist in diesem Durchlauf gefallen.", name)
+                 : fmt::format("{} has fallen in this run.", name);
+    return true;
+  }
+  if (SkyLockeOn() && !logic::NameKey(name).empty()) {
+    std::lock_guard lock(g_mutex);
+    if (!logic::ListHas(State().owned, name)) {
+      why = german ? fmt::format("{} geh\xC3\xB6rt dir noch nicht: Kauf ihn im Shop (Optionen).", name)
+                   : fmt::format("You don't own {} yet: buy it in the shops (Options).", name);
+      return true;
+    }
+  }
   // What frees this one: a Skylander with a Soul Gem in this game only by it (never a level's reward),
   // the others only by levels.
   std::string game;
@@ -300,7 +352,7 @@ bool CrystalLockedMessage(const portal::SkylanderInfo& sky, const portal::Figure
 
 bool InPlay() { return !logic::IsHubLevel(dev::CurrentLevel()); }
 
-bool KeepsTiredOut() { return REXCVAR_GET(run_team_size) > 0 || REXCVAR_GET(run_soul_gems); }
+bool KeepsTiredOut() { return REXCVAR_GET(run_team_size) > 0 || REXCVAR_GET(run_soul_gems) || PermadeathOn(); }
 
 bool TeamRefuses(uint32_t user, const portal::SkylanderInfo& lead, bool german, std::string& why) {
   const int32_t size = REXCVAR_GET(run_team_size);
@@ -349,8 +401,170 @@ bool SoulGemFound(std::string_view skylander, bool from_save) {
   return true;
 }
 
+// ---- SkyLocke ----
+
+namespace {
+
+std::atomic<uint32_t> g_pending_credits{0};  // picked up, not written yet
+
+// The state with the credits not written yet in it, and a seed (g_mutex held). Write() it to keep
+// both.
+logic::RunState SkyLockeState() {
+  logic::RunState state = State();
+  const uint64_t credits = uint64_t(state.credits) + g_pending_credits.exchange(0);
+  state.credits = uint32_t(std::min<uint64_t>(credits, 0xFFFFFFFFu));
+  while (state.seed == 0) state.seed = std::random_device{}();
+  return state;
+}
+
+// The shops' level key: a first finish in SkyLocke is the run's `done` too, so a level played again
+// doesn't restock (with a Soul Gem run, LevelFinished adds it itself).
+void RestockAfter(std::string_view level) {
+  const std::string game = ThisGame();
+  std::lock_guard lock(g_mutex);
+  if (!g_file.readable || game.empty()) return;
+  logic::RunState state = SkyLockeState();
+  if (!logic::FirstFinish(game, level, state.done)) {
+    Write(state);  // the credits at least
+    return;
+  }
+  ++state.round;
+  if (!REXCVAR_GET(run_soul_gems)) state.done = logic::ListAdd(state.done, logic::LevelKey(game, level));
+  Write(state);
+  REXLOG_INFO("SkyLocke: {} finished for the first time, the shops restock (round {}, {} credits)", level,
+              state.round, state.credits);
+}
+
+std::vector<Offer> OffersOf(portal::skylocke::Shop shop, const logic::RunState& state) {
+  namespace sl = portal::skylocke;
+  std::vector<Offer> out;
+  if (shop == sl::Shop::kClaw) return out;
+  // The free starter only at the start, the shops only after it.
+  if ((shop == sl::Shop::kStarter) != state.owned.empty()) return out;
+  const std::string game = ThisGame();
+  // The menu asks every frame, and a stock walks the catalog for each Skylander: kept until anything
+  // it depends on changes.
+  struct Cached {
+    std::string key;
+    std::vector<Offer> offers;
+  };
+  static Cached cached[4];
+  const std::string key = game + '\n' + state.owned + '\n' + state.fallen + '\n' + std::to_string(state.seed) +
+                          '\n' + std::to_string(state.round);
+  Cached& entry = cached[size_t(shop) & 3];
+  if (entry.key == key) return entry.offers;
+  static std::string roster_game;
+  static std::vector<sl::Candidate> roster;
+  if (roster.empty() || roster_game != game) {
+    roster = sl::Roster(game);
+    roster_game = game;
+  }
+  for (const sl::Candidate& c : sl::Stock(shop, game, roster, state.owned, state.fallen, state.seed, state.round)) {
+    const uint32_t price = shop == sl::Shop::kStarter ? 0
+                           : shop == sl::Shop::kBargain ? sl::BargainPrice(game, c.name)
+                                                        : sl::StorePrice(game, c.name);
+    out.push_back({c.name, c.element, price});
+  }
+  entry = {key, out};
+  return out;
+}
+
+}  // namespace
+
+void AddCredits(uint32_t amount) {
+  if (!SkyLockeOn() || amount == 0) return;
+  g_pending_credits.fetch_add(amount);
+}
+
+void FlushCredits() {
+  if (g_pending_credits.load() == 0) return;
+  std::lock_guard lock(g_mutex);
+  if (!g_file.readable) return;
+  Write(SkyLockeState());
+}
+
+uint32_t Credits() {
+  std::lock_guard lock(g_mutex);
+  const uint64_t credits = uint64_t(State().credits) + g_pending_credits.load();
+  return uint32_t(std::min<uint64_t>(credits, 0xFFFFFFFFu));
+}
+
+std::vector<Offer> ShopOffers(portal::skylocke::Shop shop) {
+  std::lock_guard lock(g_mutex);
+  logic::RunState state = State();
+  if (state.seed == 0) {  // a seed now, so the offers shown are the ones bought
+    state = SkyLockeState();
+    Write(state);
+  }
+  return OffersOf(shop, state);
+}
+
+BuyResult Buy(portal::skylocke::Shop shop, std::string_view name) {
+  std::lock_guard lock(g_mutex);
+  if (!g_file.readable) return BuyResult::kGone;
+  logic::RunState state = SkyLockeState();
+  for (const Offer& offer : OffersOf(shop, state)) {
+    if (logic::NameKey(offer.name) != logic::NameKey(name)) continue;
+    if (state.credits < offer.price) return BuyResult::kNotEnough;
+    state.credits -= offer.price;
+    state.owned = logic::ListAdd(state.owned, offer.name);
+    Write(state);
+    REXLOG_INFO("SkyLocke: {} bought for {} ({} credits left, {} owned)", offer.name, offer.price, state.credits,
+                logic::SplitList(state.owned).size());
+    return BuyResult::kBought;
+  }
+  return BuyResult::kGone;
+}
+
+bool PayClaw() {
+  std::lock_guard lock(g_mutex);
+  if (!g_file.readable) return false;
+  logic::RunState state = SkyLockeState();
+  if (state.credits < portal::skylocke::kClawPrice) return false;
+  state.credits -= portal::skylocke::kClawPrice;
+  Write(state);
+  return true;
+}
+
+std::string ClawStopped(float position) {
+  namespace sl = portal::skylocke;
+  if (!sl::ClawGrabs(position)) {
+    REXLOG_INFO("SkyLocke: the claw missed ({:.2f})", position);
+    return {};
+  }
+  std::lock_guard lock(g_mutex);
+  if (!g_file.readable) return {};
+  logic::RunState state = SkyLockeState();
+  const std::string prize = sl::ClawPrize(sl::Roster(ThisGame()), state.owned, state.fallen, std::random_device{}());
+  if (prize.empty()) return {};
+  state.owned = logic::ListAdd(state.owned, prize);
+  Write(state);
+  REXLOG_INFO("SkyLocke: the claw won {} ({:.2f})", prize, position);
+  return prize;
+}
+
+uint32_t Round() {
+  std::lock_guard lock(g_mutex);
+  return State().round;
+}
+
+bool RunIsOver() {
+  if (!SkyLockeOn()) return false;
+  std::lock_guard lock(g_mutex);
+  logic::RunState state = State();  // read only: the credits not written yet stay pending
+  state.credits = uint32_t(std::min<uint64_t>(uint64_t(state.credits) + g_pending_credits.load(), 0xFFFFFFFFu));
+  uint32_t cheapest = 0;
+  for (const auto shop : {portal::skylocke::Shop::kStore, portal::skylocke::Shop::kBargain}) {
+    for (const Offer& offer : OffersOf(shop, state)) {
+      if (cheapest == 0 || offer.price < cheapest) cheapest = offer.price;
+    }
+  }
+  return portal::skylocke::RunOver(state.owned, state.fallen, state.credits, cheapest);
+}
+
 std::vector<std::string> LevelFinished(std::string_view level) {
   std::vector<std::string> freed;
+  if (SkyLockeOn()) RestockAfter(level);
   if (!REXCVAR_GET(run_soul_gems)) return freed;
   const std::string game = ThisGame();
   std::lock_guard lock(g_mutex);
@@ -385,10 +599,50 @@ std::vector<std::string> LevelFinished(std::string_view level) {
   return freed;
 }
 
+bool SkylanderFell(const portal::SkylanderInfo& sky) {
+  if (!PermadeathOn() || KeyOf(sky).empty()) return false;
+  const std::string name(portal::CharacterName(sky));
+  std::lock_guard lock(g_mutex);
+  logic::RunState state = State();
+  if (!g_file.readable) {
+    REXLOG_WARN("Run: {} fell, but the run file can't be read right now", name);
+    return false;
+  }
+  if (logic::ListHas(state.fallen, name)) return false;
+  state.fallen = logic::ListAdd(state.fallen, name);
+  Write(state);
+  REXLOG_INFO("Run: {} has fallen ({} fallen in this run)", name, logic::SplitList(state.fallen).size());
+  return true;
+}
+
+std::string ReviveLast() {
+  std::lock_guard lock(g_mutex);
+  logic::RunState state = State();
+  if (!g_file.readable) return {};
+  std::string name;
+  state.fallen = logic::ListRemoveLast(state.fallen, &name);
+  if (name.empty()) return {};
+  Write(state);
+  REXLOG_INFO("Run: {} revived ({} fallen in this run)", name, logic::SplitList(state.fallen).size());
+  return name;
+}
+
+std::string LastFallen() {
+  std::lock_guard lock(g_mutex);
+  const std::vector<std::string> fallen = logic::SplitList(State().fallen);
+  return fallen.empty() ? std::string() : fallen.back();
+}
+
+size_t FallenCount() {
+  std::lock_guard lock(g_mutex);
+  return logic::SplitList(State().fallen).size();
+}
+
 void NewRun() {
   std::lock_guard lock(g_mutex);
+  g_pending_credits.store(0);
   Write({});
-  REXLOG_INFO("Run: a new run for all six games, only the starters ({})",
+  REXLOG_INFO("Run: a new run for all six games, only the starters and nobody fallen ({})",
               ThisGame().empty() ? "every game's" : ThisGame());
 }
 

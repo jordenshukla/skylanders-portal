@@ -102,6 +102,15 @@ std::string ListAdd(std::string_view list, std::string_view name) {
   return out;
 }
 
+std::string ListRemoveLast(std::string_view list, std::string* removed) {
+  std::vector<std::string> names = SplitList(list);
+  if (removed) *removed = names.empty() ? std::string() : names.back();
+  if (!names.empty()) names.pop_back();
+  std::string out;
+  for (const std::string& name : names) out = ListAdd(out, name);
+  return out;
+}
+
 bool FirstFinish(std::string_view game, std::string_view level, std::string_view done) {
   return !IsHubLevel(level) && !ListHas(done, LevelKey(game, level));
 }
@@ -124,6 +133,18 @@ size_t RewardCount(size_t left, size_t levels_left) {
   return (left + levels_left - 1) / levels_left;
 }
 
+namespace {
+// A run file's number: its leading digits, 0 for none, capped at the largest uint32.
+uint32_t ParseNumber(std::string_view text) {
+  uint64_t n = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') break;
+    n = std::min<uint64_t>(n * 10 + uint64_t(c - '0'), 0xFFFFFFFFu);
+  }
+  return uint32_t(n);
+}
+}  // namespace
+
 RunState ParseRunState(std::string_view text) {
   RunState state;
   size_t start = 0;
@@ -134,13 +155,24 @@ RunState ParseRunState(std::string_view text) {
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
     if (line.starts_with("open=")) state.open = std::string(line.substr(5));
     if (line.starts_with("done=")) state.done = std::string(line.substr(5));
+    if (line.starts_with("fallen=")) state.fallen = std::string(line.substr(7));
+    if (line.starts_with("owned=")) state.owned = std::string(line.substr(6));
+    if (line.starts_with("credits=")) state.credits = ParseNumber(line.substr(8));
+    if (line.starts_with("seed=")) state.seed = ParseNumber(line.substr(5));
+    if (line.starts_with("round=")) state.round = ParseNumber(line.substr(6));
     start = end + 1;
   }
   return state;
 }
 
 std::string FormatRunState(const RunState& state) {
-  return "open=" + state.open + "\ndone=" + state.done + "\n";
+  std::string text = "open=" + state.open + "\ndone=" + state.done + "\n";
+  if (!state.fallen.empty()) text += "fallen=" + state.fallen + "\n";
+  if (!state.owned.empty()) text += "owned=" + state.owned + "\n";
+  if (state.credits) text += "credits=" + std::to_string(state.credits) + "\n";
+  if (state.seed) text += "seed=" + std::to_string(state.seed) + "\n";
+  if (state.round) text += "round=" + std::to_string(state.round) + "\n";
+  return text;
 }
 
 std::string LevelKey(std::string_view game, std::string_view level) {
@@ -272,6 +304,22 @@ std::string_view SenseiOfGemCode(std::string_view name) {
     if (NameKey(code) == key) return sensei;
   }
   return {};
+}
+
+std::vector<std::string> RunCharactersOf(std::string_view game) {
+  std::vector<std::string> out;
+  const int rank = GameRank(game);
+  for (const SkylanderInfo& sky : AllSkylanders()) {
+    if (!IsRunCategory(sky.category)) continue;
+    const std::string_view name = CharacterName(sky);
+    const int home = HomeRank(name);
+    if (name.empty() || home < 0 || (rank >= 0 && home > rank)) continue;
+    const std::string key = NameKey(name);
+    if (std::none_of(out.begin(), out.end(), [&](const std::string& n) { return NameKey(n) == key; })) {
+      out.emplace_back(name);
+    }
+  }
+  return out;
 }
 
 std::vector<std::string> RewardCandidates(std::string_view game) {

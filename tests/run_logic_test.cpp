@@ -323,5 +323,45 @@ int main() {
     CHECK(!CrystalLocked(true, without, later));
   }
 
+  // Nuzlocke: the fallen line, written only when someone fell, read in any order, kept by a round trip.
+  {
+    const RunState none = {"Bash", "Giants/Level_200", ""};
+    CHECK(FormatRunState(none) == "open=Bash\ndone=Giants/Level_200\n");  // as before the Nuzlocke
+    const RunState s = ParseRunState("fallen=Bash;Chop Chop\r\nopen=Zap\ndone=\n");
+    CHECK(s.fallen == "Bash;Chop Chop");
+    CHECK(s.open == "Zap");
+    CHECK(FormatRunState(s) == "open=Zap\ndone=\nfallen=Bash;Chop Chop\n");
+    const RunState after = ParseRunState(FormatRunState(s));
+    CHECK(after.fallen == s.fallen && after.open == s.open && after.done == s.done);
+    CHECK(ParseRunState("open=Bash\n").fallen.empty());
+  }
+
+  // SkyLocke: owned, credits, seed and round, each only when set; bad numbers read as 0, big ones capped.
+  {
+    RunState s;
+    s.owned = "Spyro;Zap";
+    s.credits = 1234;
+    s.seed = 42;
+    s.round = 3;
+    const RunState after = ParseRunState(FormatRunState(s));
+    CHECK(after.owned == "Spyro;Zap" && after.credits == 1234 && after.seed == 42 && after.round == 3);
+    CHECK(FormatRunState(RunState{}) == "open=\ndone=\n");
+    CHECK(ParseRunState("credits=abc\n").credits == 0);
+    CHECK(ParseRunState("credits=99999999999\n").credits == 0xFFFFFFFFu);
+    CHECK(ParseRunState("credits=12x\n").credits == 12);
+  }
+
+  // Revive the last fallen: the list without its last entry.
+  {
+    std::string removed;
+    CHECK(ListRemoveLast("Bash;Chop Chop;Zap", &removed) == "Bash;Chop Chop");
+    CHECK(removed == "Zap");
+    CHECK(ListRemoveLast("Bash", &removed).empty());
+    CHECK(removed == "Bash");
+    CHECK(ListRemoveLast("", &removed).empty());
+    CHECK(removed.empty());
+    CHECK(ListRemoveLast(";Bash;;Zap;") == "Bash");  // empty parts left out, as SplitList
+  }
+
   return Finish("run_logic");
 }
