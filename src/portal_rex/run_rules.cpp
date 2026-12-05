@@ -463,7 +463,7 @@ std::vector<Offer> OffersOf(portal::skylocke::Shop shop, const logic::RunState& 
     const uint32_t price = shop == sl::Shop::kStarter ? 0
                            : shop == sl::Shop::kBargain ? sl::BargainPrice(game, c.name)
                                                         : sl::StorePrice(game, c.name);
-    out.push_back({c.name, c.element, price});
+    out.push_back({c.name, c.element, price, sl::Tier(game, c.name)});
   }
   entry = {key, out};
   return out;
@@ -497,6 +497,11 @@ std::vector<Offer> ShopOffers(portal::skylocke::Shop shop) {
     Write(state);
   }
   return OffersOf(shop, state);
+}
+
+std::vector<std::string> OwnedNames() {
+  std::lock_guard lock(g_mutex);
+  return logic::SplitList(State().owned);
 }
 
 BuyResult Buy(portal::skylocke::Shop shop, std::string_view name) {

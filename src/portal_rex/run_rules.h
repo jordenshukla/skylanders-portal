@@ -138,8 +138,12 @@ struct Offer {
   std::string name;
   portal::Element element = portal::Element::kNone;
   uint32_t price = 0;
+  int tier = 2;  // 1 (cheap) to 3 (strong), portal/skylocke_logic.h Tier
 };
 std::vector<Offer> ShopOffers(portal::skylocke::Shop shop);
+
+// The Skylanders owned in this run, in the order they were bought or won (fallen ones too).
+std::vector<std::string> OwnedNames();
 
 enum class BuyResult { kBought, kNotEnough, kGone };
 // Buys `name` from `shop` (the starter for free, once): the credits go, the Skylander is owned.

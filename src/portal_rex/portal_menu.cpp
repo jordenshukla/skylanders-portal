@@ -56,6 +56,7 @@
 #include "portal_rex/portal_menu_input.h"
 #include "portal_rex/portal_rex.h"
 #include "portal_rex/png_file.h"
+#include "portal/run_logic.h"
 #include "portal_rex/run_rules.h"
 #include "portal_rex/settings_file.h"
 #include "portal_rex/soul_gems.h"
@@ -280,6 +281,25 @@ enum class Text {
   kFree,
   kRunOver,
   kNewRunSkyLockeInfo,
+  kShopTitle,
+  kMyTeam,
+  kClawMachine,
+  kBuy,
+  kGrab,
+  kStartClaw,
+  kShopTabs,
+  kSoldOut,
+  kTeamEmpty,
+  kOwnedLabel,
+  kFallenLabel,
+  kTierLabel,
+  kStanding,
+  kStarterHelp,
+  kCantAfford,
+  kClawHelp,
+  kClawTries,
+  kShopButton,
+  kPickStarterNow,
   kCount,
 };
 
@@ -458,6 +478,25 @@ constexpr const char* kEnglish[] = {
     "Free",
     "Your SkyLocke run is over: nobody is left standing.",
     "Nothing owned, nobody fallen, an empty wallet: a fresh run in all six games",
+    "SKYLOCKE SHOP",
+    "My Team",
+    "Claw Machine",
+    "Buy",
+    "Grab",
+    "Start the claw",
+    "Shop",
+    "Sold out: finish a level for new stock.",
+    "Nobody yet: pick your free starter.",
+    "Owned",
+    "Fallen",
+    "Tier %d",
+    "%u standing, %u fallen",
+    "Pick one Skylander to start your run. It's free!",
+    "Not enough credits",
+    "Press A to start the claw, then A again to grab. Stop it over the green zone to win a random Skylander.",
+    "%u credits: %u tries",
+    "Shop",
+    "%s joins your team! Pick it to put it on the portal.",
 };
 constexpr const char* kGerman[] = {
     "MAGISCHES PORTAL",
@@ -645,6 +684,25 @@ constexpr const char* kGerman[] = {
     "Gratis",
     "Dein SkyLocke-Durchlauf ist vorbei: Keiner steht mehr.",
     "Nichts im Besitz, keiner gefallen, leeres Konto: ein neuer Durchlauf in allen sechs Spielen",
+    "SKYLOCKE-LADEN",
+    "Mein Team",
+    "Greifautomat",
+    "Kaufen",
+    "Greifen",
+    "Greifer starten",
+    "Laden",
+    "Ausverkauft: Schlie\xC3\x9F" "e ein Level ab f\xC3\xBCr neue Ware.",
+    "Noch niemand: W\xC3\xA4hle deinen Gratis-Starter.",
+    "Im Besitz",
+    "Gefallen",
+    "Stufe %d",
+    "%u stehen, %u gefallen",
+    "W\xC3\xA4hle einen Skylander f\xC3\xBCr den Start deines Durchlaufs. Er ist gratis!",
+    "Nicht genug Credits",
+    "Dr\xC3\xBC" "cke A, um den Greifer zu starten, dann noch mal A zum Greifen. Halte ihn \xC3\xBC" "ber der gr\xC3\xBCnen Zone an, um einen zuf\xC3\xA4lligen Skylander zu gewinnen.",
+    "%u Credits: %u Versuche",
+    "Laden",
+    "%s ist jetzt in deinem Team! W\xC3\xA4hle ihn, um ihn aufs Portal zu stellen.",
 };
 static_assert(std::size(kEnglish) == size_t(Text::kCount));
 static_assert(std::size(kGerman) == size_t(Text::kCount));
@@ -2310,6 +2368,23 @@ void DrawFigurePicture(ImDrawList* dl, ImVec2 a, ImVec2 b, const SkylanderInfo* 
                   ElementColor(element, 1.2f, 150));
 }
 
+// A character's own figure (its first in the catalog: the plain one of its first game), for its
+// picture in the SkyLocke shop; null for a name the catalog doesn't have. UI thread.
+const SkylanderInfo* CharacterFigure(std::string_view name) {
+  static std::unordered_map<std::string, const SkylanderInfo*> cache;
+  const std::string key = portal::run::NameKey(name);
+  if (auto it = cache.find(key); it != cache.end()) return it->second;
+  const SkylanderInfo* found = nullptr;
+  for (const SkylanderInfo& sky : portal::AllSkylanders()) {
+    if (portal::run::IsRunCharacter(sky) && portal::run::NameKey(portal::CharacterName(sky)) == key) {
+      found = &sky;
+      break;
+    }
+  }
+  cache.emplace(key, found);
+  return found;
+}
+
 // --- Players on the emulated portal -----------------------------------------------------------
 
 // Which portal slots hold each player's figure (two for a swapper). The game itself only sees
@@ -2857,9 +2932,11 @@ struct Actions {
   bool open_again = false;  // the open button (chord) again: back, or while hidden, come up now
   bool pin = false, forget = false;  // R3, L3: pin or remove the entry in the Recent tab
   bool options = false;   // Start: options (shown games, only my figures, leave the portal)
+  bool shop = false;      // Back alone (released without another button), M: the SkyLocke shop
 
   bool Any() const {
-    return up || down || left || right || accept || back || details || lb || rb || lt || rt || take_off || options;
+    return up || down || left || right || accept || back || details || lb || rb || lt || rt || take_off || options ||
+           shop;
   }
 };
 
@@ -2884,6 +2961,15 @@ class PadReader {
       sticks_seen_ = 0;
     }
     a.options = pressed(rex::input::X_INPUT_GAMEPAD_START);
+    // Back on its own, on release: Back + Start is the open button, so a Back that came with
+    // another button (or still held from the opening press) is never the shop.
+    if (buttons & rex::input::X_INPUT_GAMEPAD_BACK) {
+      if (!(prev_ & rex::input::X_INPUT_GAMEPAD_BACK)) back_alone_ = true;
+      if (buttons & ~uint16_t(rex::input::X_INPUT_GAMEPAD_BACK)) back_alone_ = false;
+    } else {
+      if (prev_ & rex::input::X_INPUT_GAMEPAD_BACK) a.shop = back_alone_;
+      back_alone_ = false;
+    }
     a.lb = pressed(rex::input::X_INPUT_GAMEPAD_LEFT_SHOULDER);
     a.rb = pressed(rex::input::X_INPUT_GAMEPAD_RIGHT_SHOULDER);
     const bool lt = pad.left_trigger > 128, rt = pad.right_trigger > 128;
@@ -2925,6 +3011,7 @@ class PadReader {
  private:
   uint16_t prev_ = 0;
   uint16_t sticks_seen_ = 0;
+  bool back_alone_ = false;  // Back went down alone and nothing else came with it yet
   bool prev_lt_ = false, prev_rt_ = false;
   bool held_[4] = {};
   Clock::time_point next_repeat_[4]{};
@@ -2947,6 +3034,7 @@ Actions ReadKeyboard() {
   a.pin = once(ImGuiKey_F);
   a.forget = once(ImGuiKey_Delete);
   a.options = once(ImGuiKey_O);
+  a.shop = once(ImGuiKey_M);
   a.lb = once(ImGuiKey_1);
   a.rb = once(ImGuiKey_3);
   a.lt = once(ImGuiKey_Q);
@@ -2970,6 +3058,7 @@ void Merge(Actions& into, const Actions& from) {
   into.pin |= from.pin;
   into.forget |= from.forget;
   into.options |= from.options;
+  into.shop |= from.shop;
 }
 
 // --- The dialog ---------------------------------------------------------------------------------
@@ -3136,6 +3225,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (revealed_ || state_ == State::kWaiting || state_ == State::kDone) return;
     revealed_ = true;
     reveal_time_ = Clock::now();
+    // SkyLocke, nothing owned yet: straight to the free starter.
+    if (software_ && state_ == State::kBrowsing && run::SkyLockeOn() &&
+        !run::ShopOffers(portal::skylocke::Shop::kStarter).empty()) {
+      OpenShop();
+    }
     REXLOG_INFO("Portal menu: shown {} ms after the open button",
                 std::chrono::duration_cast<std::chrono::milliseconds>(reveal_time_ - lift_time_)
                     .count());
@@ -3263,6 +3357,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     kBuilding,
     kDetails,
     kOptions,
+    kShop,  // the SkyLocke store, over the whole body
     kMessage,
     kWaiting,
     kDone
@@ -3562,6 +3657,14 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       HandleOptions(a);
       return;
     }
+    if (state_ == State::kShop) {
+      HandleShop(a);
+      return;
+    }
+    if (a.shop && state_ == State::kBrowsing && run::SkyLockeOn()) {
+      OpenShop();
+      return;
+    }
     if (a.details) {
       previous_state_ = state_;
       state_ = State::kDetails;
@@ -3859,34 +3962,12 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   struct OptionRow {
     enum class Kind {
-      kLeave, kGame, kOwnedOnly, kSoulGemRun, kTeamSize, kNuzlocke, kSkyLocke, kShop, kReviveLast, kNewRun,
-      // The SkyLocke shop's page (shop_open_): back, the wallet, an offer, the claw machine.
-      kShopBack, kCredits, kOffer, kClaw
+      kLeave, kGame, kOwnedOnly, kSoulGemRun, kTeamSize, kNuzlocke, kSkyLocke, kShop, kReviveLast, kNewRun
     } kind;
     std::string game;
-    // kOffer: which shop, and what it offers.
-    portal::skylocke::Shop shop = portal::skylocke::Shop::kStore;
-    run::Offer offer;
   };
 
-  // The SkyLocke shop's page: the options panel shows it instead of the options while open.
-  std::vector<OptionRow> ShopRows() const {
-    namespace sl = portal::skylocke;
-    std::vector<OptionRow> rows;
-    rows.push_back({OptionRow::Kind::kShopBack, {}});
-    rows.push_back({OptionRow::Kind::kCredits, {}});
-    const std::vector<run::Offer> starters = run::ShopOffers(sl::Shop::kStarter);
-    for (const run::Offer& offer : starters) rows.push_back({OptionRow::Kind::kOffer, {}, sl::Shop::kStarter, offer});
-    if (!starters.empty()) return rows;  // the free pick first, the shops after it
-    for (const auto shop : {sl::Shop::kStore, sl::Shop::kBargain}) {
-      for (const run::Offer& offer : run::ShopOffers(shop)) rows.push_back({OptionRow::Kind::kOffer, {}, shop, offer});
-    }
-    rows.push_back({OptionRow::Kind::kClaw, {}});
-    return rows;
-  }
-
   std::vector<OptionRow> OptionRows() const {
-    if (shop_open_) return ShopRows();
     std::vector<OptionRow> rows;
     // Leaving only means something for a second player: player 1 alone would just be asked for a
     // Skylander again.
@@ -3913,31 +3994,12 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   void OpenOptions() {
     option_ = 0;
-    shop_open_ = false;
-    claw_since_.reset();
-    run::FlushCredits();
     state_ = State::kOptions;
-  }
-
-  // Leaves the shop's page for the options, on the shop's row.
-  void CloseShop() {
-    shop_open_ = false;
-    claw_since_.reset();  // a claw left swinging is a try lost
-    const std::vector<OptionRow> rows = OptionRows();
-    for (size_t i = 0; i < rows.size(); ++i) {
-      if (rows[i].kind == OptionRow::Kind::kShop) option_ = i;
-    }
   }
 
   void HandleOptions(const Actions& a) {
     const std::vector<OptionRow> rows = OptionRows();
-    if (shop_open_ && a.back) {
-      CloseShop();
-      return;
-    }
     if (a.back || a.options) {
-      shop_open_ = false;
-      claw_since_.reset();
       state_ = State::kBrowsing;
       return;
     }
@@ -3988,55 +4050,8 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
         REXLOG_INFO("Portal menu: SkyLocke {} ({} credits)", run::SkyLockeOn() ? "on" : "off", run::Credits());
         break;
       case OptionRow::Kind::kShop:
-        run::FlushCredits();
-        shop_open_ = true;
-        option_ = 0;
+        OpenShop();
         return;
-      case OptionRow::Kind::kShopBack:
-        CloseShop();
-        return;
-      case OptionRow::Kind::kCredits:
-        return;
-      case OptionRow::Kind::kOffer: {
-        char line[256];
-        switch (run::Buy(row.shop, row.offer.name)) {
-          case run::BuyResult::kBought:
-            std::snprintf(line, sizeof(line), T(Text::kShopBought), row.offer.name.c_str());
-            ShowToast(line, 3.5f);
-            break;
-          case run::BuyResult::kNotEnough:
-            ShowToast(T(Text::kNotEnough), 2.5f);
-            return;
-          case run::BuyResult::kGone:
-            break;
-        }
-        // The rows changed (the starter's pick opens the shops): stay in the list.
-        option_ = std::min(option_, OptionRows().size() - 1);
-        RebuildLibrary();
-        return;
-      }
-      case OptionRow::Kind::kClaw: {
-        if (!claw_since_) {
-          if (!run::PayClaw()) {
-            ShowToast(T(Text::kNotEnough), 2.5f);
-            return;
-          }
-          claw_since_ = Clock::now();
-          return;
-        }
-        const double seconds = std::chrono::duration<double>(Clock::now() - *claw_since_).count();
-        claw_since_.reset();
-        const std::string prize = run::ClawStopped(portal::skylocke::ClawPosition(seconds, run::Round()));
-        if (prize.empty()) {
-          ShowToast(T(Text::kClawMissed), 2.5f);
-          return;
-        }
-        char line[256];
-        std::snprintf(line, sizeof(line), T(Text::kClawWon), prize.c_str());
-        ShowToast(line, 3.5f);
-        RebuildLibrary();
-        return;
-      }
       case OptionRow::Kind::kReviveLast:
         if (const std::string name = run::ReviveLast(); !name.empty()) {
           char line[256];
@@ -4090,7 +4105,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     const bool roomy = row_h >= S(58);
     ImVec2 a, b;
     DrawOverlayPanel(dl, area0, area1, {S(660), S(96) + rows.size() * (row_h + S(8))}, a, b);
-    Label(dl, BoldFont(), S(28), {a.x + S(28), a.y + S(22)}, kGold, T(shop_open_ ? Text::kShop : Text::kOptions));
+    Label(dl, BoldFont(), S(28), {a.x + S(28), a.y + S(22)}, kGold, T(Text::kOptions));
     for (size_t i = 0; i < rows.size(); ++i) {
       const OptionRow& row = rows[i];
       const ImVec2 r0{a.x + S(24), a.y + S(78) + i * (row_h + S(8))};
@@ -4161,58 +4176,6 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
             char line[160];
             std::snprintf(line, sizeof(line), T(Text::kShopInfo), unsigned(run::Credits()));
             Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, line);
-          }
-          continue;
-        }
-        case OptionRow::Kind::kShopBack:
-          Label(dl, BoldFont(), S(23), {r0.x + S(20), mid}, kWhite, T(Text::kBack));
-          continue;
-        case OptionRow::Kind::kCredits: {
-          char line[96];
-          std::snprintf(line, sizeof(line), T(Text::kCredits), unsigned(run::Credits()));
-          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kGold, line);
-          if (roomy && run::RunIsOver()) {
-            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, Rgba(230, 80, 80), T(Text::kRunOver));
-          }
-          continue;
-        }
-        case OptionRow::Kind::kOffer: {
-          namespace sl = portal::skylocke;
-          // The element's colour as a bar on the left, the name, the shop and its price on the right.
-          dl->AddRectFilled({r0.x + S(8), r0.y + S(8)}, {r0.x + S(14), r1.y - S(8)}, ElementColor(row.offer.element), S(3));
-          Label(dl, BoldFont(), S(23), {r0.x + S(24), title}, kWhite, row.offer.name);
-          if (roomy) {
-            const std::string where = std::string(T(row.shop == sl::Shop::kStarter ? Text::kStarterPick
-                                                    : row.shop == sl::Shop::kBargain ? Text::kBargainBin
-                                                                                      : Text::kToyStore)) +
-                                      " \xC2\xB7 " + std::string(ElementLabel(row.offer.element));
-            Label(dl, BoldFont(), S(15), {r0.x + S(24), r0.y + S(36)}, kDim, where);
-          }
-          const std::string price = row.offer.price == 0 ? std::string(T(Text::kFree)) : std::to_string(row.offer.price);
-          const bool affordable = row.offer.price <= run::Credits();
-          const ImVec2 ps = TextSize(BoldFont(), S(23), price.c_str());
-          Label(dl, BoldFont(), S(23), {r1.x - ps.x - S(24), mid}, affordable ? kGold : kDim, price);
-          continue;
-        }
-        case OptionRow::Kind::kClaw: {
-          namespace sl = portal::skylocke;
-          char line[128];
-          std::snprintf(line, sizeof(line), T(Text::kClaw), unsigned(sl::kClawPrice));
-          Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kWhite, line);
-          if (roomy) {
-            Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, claw_since_ ? kGold : kDim,
-                  T(claw_since_ ? Text::kClawGrab : Text::kClawInfo));
-          }
-          // The claw's rail on the right: the winning zone green, the claw a gold block while it swings.
-          const float bw = S(200), bh = S(14);
-          const ImVec2 b0{r1.x - bw - S(24), r0.y + (row_h - bh) / 2}, b1{b0.x + bw, b0.y + bh};
-          dl->AddRectFilled(b0, b1, Rgba(20, 22, 40, 230), bh / 2);
-          dl->AddRectFilled({b0.x + bw * sl::kClawZoneStart, b0.y}, {b0.x + bw * sl::kClawZoneEnd, b1.y},
-                            Rgba(60, 170, 80), S(3));
-          if (claw_since_) {
-            const double seconds = std::chrono::duration<double>(Clock::now() - *claw_since_).count();
-            const float x = b0.x + bw * sl::ClawPosition(seconds, run::Round());
-            dl->AddRectFilled({x - S(5), b0.y - S(8)}, {x + S(5), b1.y + S(8)}, kGold, S(3));
           }
           continue;
         }
@@ -4476,8 +4439,8 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   // --- drawing ---
 
   void DrawHeader(ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
-    OutlinedLabel(dl, TitleFont(), S(46), {p0.x + S(38), p0.y + S(20)}, kGold, T(Text::kTitle),
-                  S(2.5f));
+    OutlinedLabel(dl, TitleFont(), S(46), {p0.x + S(38), p0.y + S(20)}, kGold,
+                  T(state_ == State::kShop ? Text::kShopTitle : Text::kTitle), S(2.5f));
     char player[32];
     std::snprintf(player, sizeof(player), T(Text::kPlayer), user_ + 1);
     const ImVec2 ts = TextSize(BoldFont(), S(24), player);
@@ -4540,6 +4503,17 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       Hint(dl, {x, y}, "B", Rgba(232, 73, 43), T(Text::kClose), true, "Esc");
       return;
     }
+    if (state_ == State::kShop) {
+      const ShopTab tab = CurrentShopTab();
+      if (tab == ShopTab::kClaw) {
+        x += Hint(dl, {x, y}, "A", Rgba(76, 175, 80), T(claw_since_ ? Text::kGrab : Text::kStartClaw), true, "Enter");
+      } else if (tab != ShopTab::kTeam) {
+        x += Hint(dl, {x, y}, "A", Rgba(76, 175, 80), T(Text::kBuy), true, "Enter");
+      }
+      x += Hint(dl, {x, y}, "B", Rgba(232, 73, 43), T(Text::kBack), true, "Esc");
+      if (ShopTabs().size() > 1) x += Hint(dl, {x, y}, "LB / RB", grey, T(Text::kShopTabs), false, "1 / 3");
+      return;
+    }
     const Character* character = SelectedCharacter();
     const bool item = state_ == State::kBrowsing && character && character->item;
     const bool sidekick = state_ == State::kBrowsing && character && character->sidekick;
@@ -4578,6 +4552,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       if (current_item_) {
         x += Hint(dl, {x, y}, "Y", Rgba(230, 180, 40), T(Text::kTakeOffItem), true, "P");
       }
+      if (run::SkyLockeOn()) x += Hint(dl, {x, y}, "Back", Rgba(244, 196, 84), T(Text::kShopButton), false, "M");
       // Options last, at the right edge when there is room.
       const std::string options = user_ > 0
                                       ? std::string(T(Text::kOptions)) + " / " + T(Text::kLeave)
@@ -4588,6 +4563,10 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   }
 
   void DrawBody(ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
+    if (state_ == State::kShop) {
+      DrawShop(dl, p0, p1);
+      return;
+    }
     const float preview_w = (p1.x - p0.x) * 0.27f;
     const ImVec2 prev0{p0.x + S(38), p0.y + S(100)};
     const ImVec2 prev1{prev0.x + preview_w, p1.y - S(86)};
@@ -5225,6 +5204,394 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     }
   }
 
+  // --- The SkyLocke store ---
+  //
+  // A screen of its own (State::kShop) over the whole body: tabs for the shops (only the free
+  // starter while nothing is owned), cards with each Skylander's picture, tier and price, a large
+  // view of the card chosen on the left, the claw machine as a machine, and the player's team.
+  // Opened by Back alone (M), from the options, and by itself at a SkyLocke run's start.
+
+  enum class ShopTab { kStarter, kStore, kBargain, kClaw, kTeam };
+
+  struct ShopCard {
+    std::string name;
+    Element element = Element::kNone;
+    uint32_t price = 0;
+    int tier = 0;         // 0: not shown (the team)
+    bool offer = false;   // can be bought
+    bool fallen = false;  // the team: fallen in this run
+  };
+
+  void OpenShop() {
+    run::FlushCredits();
+    shop_tab_ = 0;
+    shop_sel_ = 0;
+    shop_scroll_ = 0;
+    claw_since_.reset();
+    claw_result_.reset();
+    state_ = State::kShop;
+    REXLOG_INFO("Portal menu: player {} opens the SkyLocke shop ({} credits)", user_ + 1, run::Credits());
+  }
+
+  std::vector<ShopTab> ShopTabs() const {
+    if (!run::ShopOffers(portal::skylocke::Shop::kStarter).empty()) return {ShopTab::kStarter};
+    return {ShopTab::kStore, ShopTab::kBargain, ShopTab::kClaw, ShopTab::kTeam};
+  }
+
+  ShopTab CurrentShopTab() const {
+    const std::vector<ShopTab> tabs = ShopTabs();
+    return tabs[std::min(shop_tab_, tabs.size() - 1)];
+  }
+
+  static const char* ShopTabTitle(ShopTab tab) {
+    switch (tab) {
+      case ShopTab::kStarter: return T(Text::kStarterPick);
+      case ShopTab::kStore: return T(Text::kToyStore);
+      case ShopTab::kBargain: return T(Text::kBargainBin);
+      case ShopTab::kClaw: return T(Text::kClawMachine);
+      case ShopTab::kTeam: return T(Text::kMyTeam);
+    }
+    return "";
+  }
+
+  static portal::skylocke::Shop ShopOf(ShopTab tab) {
+    namespace sl = portal::skylocke;
+    return tab == ShopTab::kStarter ? sl::Shop::kStarter : tab == ShopTab::kBargain ? sl::Shop::kBargain
+                                                                                   : sl::Shop::kStore;
+  }
+
+  std::vector<ShopCard> ShopCards(ShopTab tab) const {
+    std::vector<ShopCard> out;
+    if (tab == ShopTab::kClaw) return out;
+    if (tab == ShopTab::kTeam) {
+      for (const std::string& name : run::OwnedNames()) {
+        const SkylanderInfo* sky = CharacterFigure(name);
+        out.push_back({name, sky ? ElementOf(*sky) : Element::kNone, 0, 0, false, sky && run::Fallen(*sky)});
+      }
+      return out;
+    }
+    for (const run::Offer& offer : run::ShopOffers(ShopOf(tab))) {
+      out.push_back({offer.name, offer.element, offer.price, offer.tier, true, false});
+    }
+    return out;
+  }
+
+  void HandleShop(const Actions& a) {
+    const std::vector<ShopTab> tabs = ShopTabs();
+    if (a.back || a.shop) {
+      claw_since_.reset();  // a claw left swinging is a try lost
+      state_ = State::kBrowsing;
+      return;
+    }
+    const size_t before = shop_tab_;
+    if (a.lb || a.lt) shop_tab_ = (std::min(shop_tab_, tabs.size() - 1) + tabs.size() - 1) % tabs.size();
+    if (a.rb || a.rt) shop_tab_ = (std::min(shop_tab_, tabs.size() - 1) + 1) % tabs.size();
+    shop_tab_ = std::min(shop_tab_, tabs.size() - 1);
+    if (shop_tab_ != before) {
+      shop_sel_ = 0;
+      shop_scroll_ = 0;
+      claw_since_.reset();
+      claw_result_.reset();
+    }
+    const ShopTab tab = tabs[shop_tab_];
+    if (tab == ShopTab::kClaw) {
+      if (a.accept) PressClaw();
+      return;
+    }
+    const std::vector<ShopCard> cards = ShopCards(tab);
+    if (cards.empty()) return;
+    const size_t cols = std::max<size_t>(1, shop_columns_);
+    if (a.left && shop_sel_ > 0) --shop_sel_;
+    if (a.right && shop_sel_ + 1 < cards.size()) ++shop_sel_;
+    if (a.up && shop_sel_ >= cols) shop_sel_ -= cols;
+    if (a.down && shop_sel_ + cols < cards.size()) shop_sel_ += cols;
+    shop_sel_ = std::min(shop_sel_, cards.size() - 1);
+    if (a.accept) BuyCard(tab, cards[shop_sel_]);
+  }
+
+  void BuyCard(ShopTab tab, const ShopCard& card) {
+    if (!card.offer) return;
+    char line[256];
+    switch (run::Buy(ShopOf(tab), card.name)) {
+      case run::BuyResult::kBought:
+        RebuildLibrary();
+        if (tab == ShopTab::kStarter) {
+          // The run starts: back to the cards, where the starter can go on now.
+          std::snprintf(line, sizeof(line), T(Text::kPickStarterNow), card.name.c_str());
+          ShowToast(line, 4.5f);
+          state_ = State::kBrowsing;
+          return;
+        }
+        std::snprintf(line, sizeof(line), T(Text::kShopBought), card.name.c_str());
+        ShowToast(line, 3.5f);
+        break;
+      case run::BuyResult::kNotEnough:
+        ShowToast(T(Text::kNotEnough), 2.5f);
+        break;
+      case run::BuyResult::kGone:
+        break;
+    }
+  }
+
+  void PressClaw() {
+    if (claw_result_ && Clock::now() - claw_result_->second < std::chrono::milliseconds(1200)) return;
+    if (!claw_since_) {
+      if (!run::PayClaw()) {
+        ShowToast(T(Text::kNotEnough), 2.5f);
+        return;
+      }
+      claw_result_.reset();
+      claw_since_ = Clock::now();
+      return;
+    }
+    const double seconds = std::chrono::duration<double>(Clock::now() - *claw_since_).count();
+    claw_since_.reset();
+    const std::string prize = run::ClawStopped(portal::skylocke::ClawPosition(seconds, run::Round()));
+    claw_result_ = std::make_pair(prize, Clock::now());
+    if (!prize.empty()) RebuildLibrary();
+  }
+
+  void DrawShop(ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
+    const std::vector<ShopTab> tabs = ShopTabs();
+    shop_tab_ = std::min(shop_tab_, tabs.size() - 1);
+    const ShopTab tab = tabs[shop_tab_];
+    const float preview_w = (p1.x - p0.x) * 0.27f;
+    const ImVec2 prev0{p0.x + S(38), p0.y + S(100)};
+    const ImVec2 prev1{prev0.x + preview_w, p1.y - S(86)};
+    const ImVec2 grid0{prev1.x + S(36), p0.y + S(100)};
+    const ImVec2 grid1{p1.x - S(38), p1.y - S(86)};
+
+    // The shops as tabs, as the menu's categories.
+    float tx = grid0.x;
+    const float tab_h = S(46);
+    for (size_t t = 0; t < tabs.size(); ++t) {
+      const char* title = ShopTabTitle(tabs[t]);
+      const ImVec2 ts = TextSize(BoldFont(), S(22), title);
+      const ImVec2 a{tx, grid0.y}, b{tx + ts.x + S(40), grid0.y + tab_h};
+      const bool active = t == shop_tab_;
+      dl->AddRectFilled(a, b, active ? kGold : Rgba(255, 255, 255, 26), S(23));
+      if (active) dl->AddRect(a, b, Rgba(255, 240, 190), S(23), 0, S(2));
+      Label(dl, BoldFont(), S(22), {a.x + S(20), CapCentredY(a.y + tab_h / 2, S(22))}, active ? kInk : kDim, title);
+      if (ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0) && t != shop_tab_) {
+        shop_tab_ = t;
+        shop_sel_ = shop_scroll_ = 0;
+        claw_since_.reset();
+        claw_result_.reset();
+      }
+      tx = b.x + S(12);
+    }
+    // The wallet at the right of the tabs: a coin and the credits.
+    {
+      char text[64];
+      std::snprintf(text, sizeof(text), T(Text::kCredits), unsigned(run::Credits()));
+      const ImVec2 ts = TextSize(BoldFont(), S(24), text);
+      const float r = S(15);
+      const ImVec2 c1{grid1.x, grid0.y + tab_h};
+      const ImVec2 c0{c1.x - ts.x - r * 2 - S(44), grid0.y};
+      dl->AddRectFilled(c0, c1, Rgba(10, 12, 30, 200), tab_h / 2);
+      dl->AddRect(c0, c1, kGold, tab_h / 2, 0, S(2));
+      const ImVec2 coin{c0.x + S(16) + r, grid0.y + tab_h / 2};
+      dl->AddCircleFilled(coin, r, kGold, 24);
+      dl->AddCircle(coin, r * 0.68f, Rgba(190, 140, 40), 24, S(2));
+      Label(dl, BoldFont(), S(24), {coin.x + r + S(12), CapCentredY(coin.y, S(24))}, kGold, text);
+    }
+
+    const ImVec2 area0{grid0.x, grid0.y + tab_h + S(24)};
+    GradientRect(dl, prev0, prev1, Rgba(255, 255, 255, 20), Rgba(255, 255, 255, 6), S(18));
+    if (tab == ShopTab::kClaw) {
+      DrawClawPanel(dl, prev0, prev1);
+      DrawClawMachine(dl, area0, grid1);
+      return;
+    }
+    const std::vector<ShopCard> cards = ShopCards(tab);
+    float list_top = area0.y;
+    if (tab == ShopTab::kStarter) {
+      Label(dl, BoldFont(), S(24), {area0.x, list_top}, kWhite, T(Text::kStarterHelp), grid1.x - area0.x);
+      list_top += S(44);
+    } else if (tab == ShopTab::kTeam && !cards.empty()) {
+      unsigned fallen = 0;
+      for (const ShopCard& card : cards) fallen += card.fallen ? 1 : 0;
+      char line[96];
+      std::snprintf(line, sizeof(line), T(Text::kStanding), unsigned(cards.size()) - fallen, fallen);
+      Label(dl, BoldFont(), S(22), {area0.x, list_top}, kDim, line);
+      list_top += S(40);
+    }
+    if (cards.empty()) {
+      Label(dl, BoldFont(), S(26), {area0.x, list_top + S(10)}, kDim,
+            T(tab == ShopTab::kTeam ? Text::kTeamEmpty : Text::kSoldOut), grid1.x - area0.x);
+      shop_columns_ = 1;
+      return;
+    }
+    shop_sel_ = std::min(shop_sel_, cards.size() - 1);
+
+    const float gap = S(16);
+    const float card_w = S(172), card_h = S(262);
+    shop_columns_ = std::max<size_t>(1, size_t((grid1.x - area0.x + gap) / (card_w + gap)));
+    const size_t rows_visible = std::max<size_t>(1, size_t((grid1.y - list_top + gap) / (card_h + gap)));
+    const size_t row = shop_sel_ / shop_columns_;
+    if (row < shop_scroll_) shop_scroll_ = row;
+    if (row >= shop_scroll_ + rows_visible) shop_scroll_ = row - rows_visible + 1;
+
+    dl->PushClipRect({area0.x - S(8), list_top - S(8)}, {grid1.x + S(8), grid1.y}, true);
+    for (size_t i = shop_scroll_ * shop_columns_; i < cards.size() && i < (shop_scroll_ + rows_visible) * shop_columns_;
+         ++i) {
+      const size_t r = i / shop_columns_ - shop_scroll_, c = i % shop_columns_;
+      const ImVec2 a{area0.x + c * (card_w + gap), list_top + r * (card_h + gap)};
+      const ImVec2 b{a.x + card_w, a.y + card_h};
+      if (MouseSelects(a, b)) shop_sel_ = i;
+      if (ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) {
+        shop_sel_ = i;
+        BuyCard(tab, cards[i]);
+        if (state_ != State::kShop) break;
+      }
+      DrawShopCard(dl, a, b, cards[i], i == shop_sel_);
+    }
+    dl->PopClipRect();
+    if (state_ == State::kShop) DrawShopPreview(dl, prev0, prev1, cards[std::min(shop_sel_, cards.size() - 1)]);
+  }
+
+  // A shop card: the menu's tile with the tier's stars in the corner and the price tag below.
+  void DrawShopCard(ImDrawList* dl, ImVec2 a, ImVec2 b, const ShopCard& card, bool selected) {
+    DrawTile(dl, a, b, card.element, selected, CharacterFigure(card.name), card.name);
+    for (int t = 0; t < card.tier; ++t) DrawFavouriteStar(dl, {a.x + S(22) + t * S(20), a.y + S(22)}, S(9));
+    if (card.offer) {
+      const std::string price = card.price == 0 ? std::string(T(Text::kFree)) : std::to_string(card.price);
+      const bool affordable = card.price <= run::Credits();
+      const float pw = PillWidth(price, 18);
+      Pill(dl, {(a.x + b.x - pw) / 2, b.y - S(36)}, price, affordable ? kGold : Rgba(70, 76, 110),
+           affordable ? kInk : kDim, 18);
+    }
+    if (card.fallen) DrawFallen(dl, a, b);
+  }
+
+  // The card chosen, large: its picture, name, element, tier, price, and what A does.
+  void DrawShopPreview(ImDrawList* dl, ImVec2 a, ImVec2 b, const ShopCard& card) {
+    const float pad = S(22), w = b.x - a.x - 2 * pad;
+    const ImVec2 q0{a.x + pad, a.y + pad}, q1{q0.x + w, q0.y + w};
+    GradientRect(dl, q0, q1, ElementColor(card.element, 0.62f, 255), ElementColor(card.element, 0.30f, 255), S(16));
+    DrawFigurePicture(dl, {q0.x + S(10), q0.y + S(10)}, {q1.x - S(10), q1.y - S(10)}, CharacterFigure(card.name),
+                      S(14));
+    if (card.fallen) DrawFallen(dl, q0, q1);
+    float y = q1.y + S(16);
+    OutlinedLabel(dl, TitleFont(), S(34), {q0.x, y}, kWhite, card.name, S(1.5f));
+    y += S(48);
+    Label(dl, BoldFont(), S(20), {q0.x, y}, kDim, std::string(ElementLabel(card.element)));
+    if (card.tier > 0) {
+      char tier[32];
+      std::snprintf(tier, sizeof(tier), T(Text::kTierLabel), card.tier);
+      const float tw = TextSize(BoldFont(), S(20), tier).x;
+      Label(dl, BoldFont(), S(20), {q1.x - tw - card.tier * S(22), y}, kDim, tier);
+      for (int t = 0; t < card.tier; ++t) DrawFavouriteStar(dl, {q1.x - S(10) - t * S(22), y + S(12)}, S(9));
+    }
+    y += S(40);
+    if (card.offer) {
+      const bool affordable = card.price <= run::Credits();
+      const std::string price = card.price == 0 ? std::string(T(Text::kFree)) : std::to_string(card.price);
+      OutlinedLabel(dl, TitleFont(), S(40), {q0.x, y}, affordable ? kGold : Rgba(150, 156, 190), price, S(1.5f));
+      y += S(56);
+      if (!affordable) Label(dl, BoldFont(), S(20), {q0.x, y}, Rgba(232, 90, 80), T(Text::kCantAfford));
+    } else {
+      Label(dl, BoldFont(), S(22), {q0.x, y}, card.fallen ? Rgba(232, 90, 80) : Rgba(110, 200, 120),
+            T(card.fallen ? Text::kFallenLabel : Text::kOwnedLabel));
+    }
+  }
+
+  // The claw machine's side panel: how it works and how many tries the wallet buys.
+  void DrawClawPanel(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    const float pad = S(22), w = b.x - a.x - 2 * pad;
+    float y = a.y + pad;
+    OutlinedLabel(dl, TitleFont(), S(34), {a.x + pad, y}, kGold, T(Text::kClawMachine), S(1.5f));
+    y += S(56);
+    char line[128];
+    std::snprintf(line, sizeof(line), T(Text::kClaw), unsigned(portal::skylocke::kClawPrice));
+    Label(dl, BoldFont(), S(21), {a.x + pad, y}, kWhite, line, w);
+    y += TextSize(BoldFont(), S(21), line, w).y + S(16);
+    Label(dl, BoldFont(), S(19), {a.x + pad, y}, kDim, T(Text::kClawHelp), w);
+    y += TextSize(BoldFont(), S(19), T(Text::kClawHelp), w).y + S(24);
+    const uint32_t credits = run::Credits();
+    std::snprintf(line, sizeof(line), T(Text::kClawTries), unsigned(credits),
+                  unsigned(credits / portal::skylocke::kClawPrice));
+    Label(dl, BoldFont(), S(21), {a.x + pad, y}, credits >= portal::skylocke::kClawPrice ? kGold : Rgba(232, 90, 80),
+          line, w);
+  }
+
+  // The claw machine: a cabinet with a glass front, the rail with the green zone, the claw on its
+  // carriage, and Skylanders from the shops' stock in a pile at the bottom. After a grab, the prize
+  // (or the miss) for three seconds.
+  void DrawClawMachine(ImDrawList* dl, ImVec2 area0, ImVec2 area1) {
+    namespace sl = portal::skylocke;
+    const float w = std::min(area1.x - area0.x, S(820));
+    const ImVec2 m0{area0.x + (area1.x - area0.x - w) / 2, area0.y}, m1{m0.x + w, area1.y};
+    GradientRect(dl, m0, m1, Rgba(196, 44, 70), Rgba(104, 20, 44), S(26));
+    dl->AddRect(m0, m1, Rgba(255, 210, 120, 200), S(26), 0, S(3));
+    const char* title = T(Text::kClawMachine);
+    const ImVec2 ts = TextSize(TitleFont(), S(30), title);
+    OutlinedLabel(dl, TitleFont(), S(30), {(m0.x + m1.x - ts.x) / 2, m0.y + S(16)}, kGold, title, S(2));
+    const ImVec2 g0{m0.x + S(30), m0.y + S(70)}, g1{m1.x - S(30), m1.y - S(30)};
+    GradientRect(dl, g0, g1, Rgba(40, 70, 130, 235), Rgba(16, 26, 60, 235), S(16));
+    dl->AddRect(g0, g1, Rgba(255, 255, 255, 90), S(16), 0, S(2));
+
+    // The rail and its winning zone, also shown as a faint column down to the pile.
+    const float rail_y = g0.y + S(28), rail0 = g0.x + S(36), rail1 = g1.x - S(36);
+    const float z0 = rail0 + (rail1 - rail0) * sl::kClawZoneStart, z1 = rail0 + (rail1 - rail0) * sl::kClawZoneEnd;
+    dl->AddRectFilled({z0, rail_y}, {z1, g1.y - S(6)}, Rgba(60, 200, 90, 34));
+    dl->AddLine({rail0, rail_y}, {rail1, rail_y}, Rgba(170, 176, 200), S(7));
+    dl->AddRectFilled({z0, rail_y - S(6)}, {z1, rail_y + S(6)}, Rgba(60, 200, 90), S(3));
+
+    // The pile: pictures of Skylanders still to be had, as many as fit.
+    std::vector<ShopCard> pile = ShopCards(ShopTab::kStore);
+    for (const ShopCard& c : ShopCards(ShopTab::kBargain)) pile.push_back(c);
+    const float pic = S(88);
+    const size_t fit = std::max<size_t>(1, size_t((g1.x - g0.x - S(30)) / (pic * 0.78f)));
+    for (size_t i = 0; i < pile.size() && i < fit; ++i) {
+      const float x = g0.x + S(18) + i * pic * 0.78f;
+      const float y = g1.y - pic - S(14) - ((i % 2) ? S(26) : 0.0f);
+      DrawFigurePicture(dl, {x, y}, {x + pic, y + pic}, CharacterFigure(pile[i].name), pic / 2);
+      dl->AddCircle({x + pic / 2, y + pic / 2}, pic / 2, Rgba(255, 255, 255, 120), 32, S(2));
+    }
+
+    // The claw: swinging while it runs, resting at the left end otherwise.
+    const float pos = claw_since_ ? sl::ClawPosition(std::chrono::duration<double>(Clock::now() - *claw_since_).count(),
+                                                     run::Round())
+                                  : 0.0f;
+    const float cx = rail0 + (rail1 - rail0) * pos;
+    const float claw_y = g0.y + S(150);
+    dl->AddRectFilled({cx - S(22), rail_y - S(12)}, {cx + S(22), rail_y + S(12)}, kGold, S(5));
+    dl->AddLine({cx, rail_y + S(12)}, {cx, claw_y}, Rgba(200, 204, 220), S(3));
+    dl->AddCircleFilled({cx, claw_y}, S(11), Rgba(200, 204, 220), 20);
+    const ImU32 steel = Rgba(220, 224, 236);
+    dl->AddLine({cx, claw_y}, {cx - S(30), claw_y + S(34)}, steel, S(6));
+    dl->AddLine({cx - S(30), claw_y + S(34)}, {cx - S(16), claw_y + S(56)}, steel, S(6));
+    dl->AddLine({cx, claw_y}, {cx + S(30), claw_y + S(34)}, steel, S(6));
+    dl->AddLine({cx + S(30), claw_y + S(34)}, {cx + S(16), claw_y + S(56)}, steel, S(6));
+    if (!claw_since_ && !claw_result_) {
+      const char* hint = T(Text::kStartClaw);
+      const ImVec2 hs = TextSize(BoldFont(), S(24), hint);
+      Label(dl, BoldFont(), S(24), {(g0.x + g1.x - hs.x) / 2, claw_y + S(80)}, kWhite, hint);
+    }
+
+    // The last grab, for three seconds: the prize large, or the miss.
+    if (claw_result_ && Clock::now() - claw_result_->second < std::chrono::seconds(3)) {
+      dl->AddRectFilled(g0, g1, Rgba(6, 10, 30, 170), S(16));
+      const std::string& prize = claw_result_->first;
+      char line[256];
+      if (prize.empty()) {
+        std::snprintf(line, sizeof(line), "%s", T(Text::kClawMissed));
+      } else {
+        std::snprintf(line, sizeof(line), T(Text::kClawWon), prize.c_str());
+        const float big = std::min(S(240), (g1.y - g0.y) * 0.55f);
+        const ImVec2 c{(g0.x + g1.x) / 2, g0.y + S(30) + big / 2};
+        dl->AddCircleFilled(c, big / 2 + S(10), Rgba(244, 196, 84, 90), 48);
+        DrawFigurePicture(dl, {c.x - big / 2, c.y - big / 2}, {c.x + big / 2, c.y + big / 2}, CharacterFigure(prize),
+                          big / 2);
+      }
+      const ImVec2 ls = TextSize(TitleFont(), S(30), line, g1.x - g0.x - S(40));
+      OutlinedLabel(dl, TitleFont(), S(30), {(g0.x + g1.x - ls.x) / 2, g1.y - ls.y - S(40)},
+                    prize.empty() ? Rgba(232, 120, 100) : kGold, line, S(2));
+    }
+    if (ImGui::IsMouseHoveringRect(g0, g1) && ImGui::IsMouseClicked(0)) PressClaw();
+  }
+
   void DrawOverlayPanel(ImDrawList* dl, ImVec2 area0, ImVec2 area1, ImVec2 size, ImVec2& a,
                         ImVec2& b) {
     const ImVec2 c{(area0.x + area1.x) / 2, (area0.y + area1.y) / 2};
@@ -5856,8 +6223,14 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   Clock::time_point second_start_ = Clock::now();
   bool leave_ = false;
   size_t option_ = 0;
-  bool shop_open_ = false;                         // the options panel shows the SkyLocke shop
-  std::optional<Clock::time_point> claw_since_;  // the claw machine swinging since then
+  // The SkyLocke store (State::kShop): its tab, the card chosen, the grid's columns and first row
+  // shown, the claw machine swinging since then, and the last grab (the Skylander won, "" for a miss).
+  size_t shop_tab_ = 0;
+  size_t shop_sel_ = 0;
+  size_t shop_columns_ = 1;
+  size_t shop_scroll_ = 0;
+  std::optional<Clock::time_point> claw_since_;
+  std::optional<std::pair<std::string, Clock::time_point>> claw_result_;
   bool first_frame_ = true;
   bool waiting_for_release_ = true;
   std::optional<ImVec2> mouse_start_;
