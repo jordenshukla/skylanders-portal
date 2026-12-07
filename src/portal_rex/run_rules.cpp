@@ -33,9 +33,9 @@ REXCVAR_DEFINE_BOOL(run_nuzlocke, false, "Portal",
                     "portal menu won't put it on again (one run for all six games, soul_gem_run.txt in the "
                     "figures folder)");
 REXCVAR_DEFINE_BOOL(run_skylocke, false, "Portal",
-                    "SkyLocke: a Nuzlocke with shops. Only owned Skylanders can be played; the coins every "
-                    "Skylander picks up are shared credits that buy them in the portal menu's shops (one run "
-                    "for all six games, soul_gem_run.txt in the figures folder)");
+                    "SkyLocke: a Nuzlocke with shops. Only owned Skylanders can be played; levels finished "
+                    "bring the credits that buy them in the portal menu's shop (the run is kept with the "
+                    "game save where the game asks for that, else soul_gem_run.txt in the figures folder)");
 REXCVAR_DECLARE(std::string, portal_menu_games);
 REXCVAR_DECLARE(std::string, portal_figures_dir);
 
@@ -69,7 +69,25 @@ std::string ThisGame() {
   return games.empty() ? std::string() : games.back();
 }
 
+// A run per game save (RunsPerSave): the folder of the save being played, empty until the game opened
+// one. g_save_mutex.
+std::atomic<bool> g_per_save{false};
+std::mutex g_save_mutex;
+std::filesystem::path g_save_folder;
+
+std::filesystem::path SaveFolder() {
+  std::lock_guard lock(g_save_mutex);
+  return g_save_folder;
+}
+
+// Whether the run waits for the game to say which save it plays (no run to read or write yet).
+bool WaitingForSave() { return g_per_save.load() && SaveFolder().empty(); }
+
 std::filesystem::path RunFilePath() {
+  if (g_per_save.load()) {
+    const std::filesystem::path folder = SaveFolder();
+    return folder.empty() ? std::filesystem::path() : folder / "challenge_run.txt";
+  }
   const std::string dir = REXCVAR_GET(portal_figures_dir);
   if (dir.empty()) return {};
   return std::filesystem::path(std::u8string(dir.begin(), dir.end())) / "soul_gem_run.txt";
@@ -82,6 +100,17 @@ const logic::RunState& State() {
   if (g_file.read && now - g_file.checked < std::chrono::seconds(1)) return g_file.state;
   g_file.checked = now;
   const std::filesystem::path path = RunFilePath();
+  if (WaitingForSave()) {
+    // No save played yet: no run either, and nothing may be written (readable = false).
+    if (g_file.readable || !g_file.read) {
+      g_file.state = {};
+      ++g_file.generation;
+    }
+    g_file.path.clear();
+    g_file.read = true;
+    g_file.readable = false;
+    return g_file.state;
+  }
   std::error_code ec;
   const auto time = path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
   if (g_file.read && g_file.readable && path == g_file.path &&
@@ -119,6 +148,10 @@ const logic::RunState& State() {
 // Writes `state` as the run file, through a temporary file (g_mutex held). Kept for the session
 // even when there's no folder or the write fails.
 void Write(const logic::RunState& state) {
+  if (WaitingForSave()) {
+    REXLOG_WARN("Run: no game save loaded yet, the change isn't kept");
+    return;
+  }
   g_file.state = state;
   g_file.read = true;
   g_file.readable = true;
@@ -511,6 +544,7 @@ uint32_t Credits() {
 std::vector<Offer> ShopOffers(portal::skylocke::Shop shop) {
   std::lock_guard lock(g_mutex);
   logic::RunState state = State();
+  if (!g_file.readable) return {};  // no save loaded yet (or the file can't be read): nothing to sell
   if (state.seed == 0) {  // a seed now, so the offers shown are the ones bought
     state = SkyLockeState();
     Write(state);
@@ -677,6 +711,32 @@ void NewRun() {
   REXLOG_INFO("Run: a new run for all six games, only the starters and nobody fallen ({})",
               ThisGame().empty() ? "every game's" : ThisGame());
 }
+
+void RunsPerSave() { g_per_save.store(true); }
+
+void PlayingSave(const std::filesystem::path& folder) {
+  if (folder.empty()) return;
+  {
+    std::lock_guard lock(g_save_mutex);
+    if (g_save_folder == folder) return;
+    g_save_folder = folder;
+  }
+  {
+    std::lock_guard lock(g_mutex);
+    g_file.checked = {};  // read the new save's run at the next look
+  }
+  {
+    std::lock_guard lock(g_challenge_mutex);
+    g_level_challenge.clear();
+  }
+  g_pending_credits.store(0);
+  std::error_code ec;
+  const std::u8string utf8 = folder.u8string();
+  REXLOG_INFO("Run: playing the save in {} ({})", std::string(utf8.begin(), utf8.end()),
+              std::filesystem::exists(folder / "challenge_run.txt", ec) ? "its run goes on" : "a new run");
+}
+
+bool SaveLoaded() { return !WaitingForSave(); }
 
 uint32_t ChosenChallenge() {
   std::lock_guard lock(g_mutex);

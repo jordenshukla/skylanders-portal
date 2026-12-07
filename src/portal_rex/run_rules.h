@@ -19,6 +19,7 @@
 // co-op. UI thread, but SetStoryLevels.
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -172,6 +173,17 @@ std::optional<uint32_t> LevelChallenge();
 // The damage the players' Skylanders take now, in percent of the game's (100 outside SkyLocke and
 // in the hubs). For the game thread, every frame: takes the challenge when a level starts.
 uint32_t DamagePercentNow();
+
+// A run per game save instead of one for all six games (Spyro's Adventure, the owner's wish,
+// 2026-12-07): the run file is challenge_run.txt in the folder of the save being played, so each
+// save has its own run, a new game a new one. Until the game opens a save there's no run: nothing is
+// sold, and nothing is written. Set once, before the game runs.
+void RunsPerSave();
+// The game opened the save in `folder` (its own folder on disk): the run from now on is that save's.
+// Any thread.
+void PlayingSave(const std::filesystem::path& folder);
+// Whether there is a run to play: always, but with RunsPerSave until the game opened a save.
+bool SaveLoaded();
 
 // Starts the run over, for all six games: only the starters, nobody fallen, nothing owned, an empty
 // wallet and new shops. Writes the run file.
