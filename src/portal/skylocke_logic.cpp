@@ -141,6 +141,12 @@ std::string ClawPrize(const std::vector<Candidate>& roster, std::string_view own
   return left[random % left.size()]->name;
 }
 
+uint32_t ClampChallenge(uint32_t challenge) { return std::min(challenge, kChallengeCount - 1); }
+
+uint32_t LevelReward(uint32_t challenge) {
+  return kLevelCredits * kChallenges[ClampChallenge(challenge)].reward_percent / 100;
+}
+
 bool ClawGrabs(float position) { return position >= kClawZoneStart && position <= kClawZoneEnd; }
 
 float ClawPosition(double seconds, uint32_t round) {

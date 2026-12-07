@@ -417,22 +417,41 @@ logic::RunState SkyLockeState() {
   return state;
 }
 
+// The challenge each level was started at (the one chosen when it began), so a level is paid at the
+// challenge it was played at even if the choice changed in the middle. g_challenge_mutex.
+std::mutex g_challenge_mutex;
+std::unordered_map<std::string, uint32_t> g_level_challenge;
+
+// The challenge `level` is paid at: the one it started at, else the one chosen now (g_mutex held).
+uint32_t ChallengeOf(std::string_view level, const logic::RunState& state) {
+  std::lock_guard lock(g_challenge_mutex);
+  auto it = g_level_challenge.find(std::string(level));
+  return portal::skylocke::ClampChallenge(it != g_level_challenge.end() ? it->second : state.challenge);
+}
+
 // The shops' level key: a first finish in SkyLocke is the run's `done` too, so a level played again
-// doesn't restock (with a Soul Gem run, LevelFinished adds it itself).
-void RestockAfter(std::string_view level) {
+// doesn't restock (with a Soul Gem run, LevelFinished adds it itself). A first finish also pays the
+// level's credits, at the challenge it was played at. The credits paid (0: not a first finish).
+uint32_t RestockAfter(std::string_view level, uint32_t* challenge) {
   const std::string game = ThisGame();
   std::lock_guard lock(g_mutex);
-  if (!g_file.readable || game.empty()) return;
+  if (!g_file.readable || game.empty()) return 0;
   logic::RunState state = SkyLockeState();
   if (!logic::FirstFinish(game, level, state.done)) {
     Write(state);  // the credits at least
-    return;
+    return 0;
   }
   ++state.round;
   if (!REXCVAR_GET(run_soul_gems)) state.done = logic::ListAdd(state.done, logic::LevelKey(game, level));
+  const uint32_t played_at = ChallengeOf(level, state);
+  const uint32_t reward = portal::skylocke::LevelReward(played_at);
+  state.credits = uint32_t(std::min<uint64_t>(uint64_t(state.credits) + reward, 0xFFFFFFFFu));
+  if (challenge) *challenge = played_at;
   Write(state);
-  REXLOG_INFO("SkyLocke: {} finished for the first time, the shops restock (round {}, {} credits)", level,
-              state.round, state.credits);
+  REXLOG_INFO("SkyLocke: {} finished for the first time at challenge {}: +{} credits ({}), the shops restock "
+              "(round {})",
+              level, played_at, reward, state.credits, state.round);
+  return reward;
 }
 
 std::vector<Offer> OffersOf(portal::skylocke::Shop shop, const logic::RunState& state) {
@@ -567,9 +586,13 @@ bool RunIsOver() {
   return portal::skylocke::RunOver(state.owned, state.fallen, state.credits, cheapest);
 }
 
-std::vector<std::string> LevelFinished(std::string_view level) {
+std::vector<std::string> LevelFinished(std::string_view level, uint32_t* credits, uint32_t* challenge) {
   std::vector<std::string> freed;
-  if (SkyLockeOn()) RestockAfter(level);
+  if (credits) *credits = 0;
+  if (SkyLockeOn()) {
+    const uint32_t paid = RestockAfter(level, challenge);
+    if (credits) *credits = paid;
+  }
   if (!REXCVAR_GET(run_soul_gems)) return freed;
   const std::string game = ThisGame();
   std::lock_guard lock(g_mutex);
@@ -646,9 +669,62 @@ size_t FallenCount() {
 void NewRun() {
   std::lock_guard lock(g_mutex);
   g_pending_credits.store(0);
+  {
+    std::lock_guard challenge_lock(g_challenge_mutex);
+    g_level_challenge.clear();
+  }
   Write({});
   REXLOG_INFO("Run: a new run for all six games, only the starters and nobody fallen ({})",
               ThisGame().empty() ? "every game's" : ThisGame());
+}
+
+uint32_t ChosenChallenge() {
+  std::lock_guard lock(g_mutex);
+  return portal::skylocke::ClampChallenge(State().challenge);
+}
+
+void ChooseChallenge(uint32_t challenge) {
+  challenge = portal::skylocke::ClampChallenge(challenge);
+  std::lock_guard lock(g_mutex);
+  if (!g_file.readable) return;
+  logic::RunState state = SkyLockeState();
+  if (state.challenge == challenge) return;
+  state.challenge = challenge;
+  Write(state);
+  REXLOG_INFO("SkyLocke: challenge {} chosen for the next levels", challenge);
+}
+
+std::optional<uint32_t> LevelChallenge() {
+  if (!SkyLockeOn() || !InPlay()) return std::nullopt;
+  const std::string level = dev::CurrentLevel();
+  std::lock_guard lock(g_challenge_mutex);
+  auto it = g_level_challenge.find(level);
+  return it == g_level_challenge.end() ? std::nullopt : std::optional<uint32_t>(it->second);
+}
+
+uint32_t DamagePercentNow() {
+  // The game thread, every frame: the run file is only read when the level changes.
+  static std::string followed;  // the level the challenge was taken for
+  static uint32_t percent = 100;
+  if (!SkyLockeOn()) return 100;
+  const std::string level = dev::CurrentLevel();
+  if (level != followed) {
+    followed = level;
+    percent = 100;
+    if (!logic::IsHubLevel(level)) {
+      uint32_t challenge = 0;
+      {
+        std::lock_guard lock(g_mutex);
+        challenge = portal::skylocke::ClampChallenge(State().challenge);
+      }
+      std::lock_guard lock(g_challenge_mutex);
+      // Each time a level starts it takes the challenge chosen then; a change in the middle waits.
+      g_level_challenge.insert_or_assign(level, challenge);
+      percent = portal::skylocke::kChallenges[challenge].damage_percent;
+      REXLOG_INFO("SkyLocke: {} starts at challenge {} ({} % damage taken)", level, challenge, percent);
+    }
+  }
+  return percent;
 }
 
 size_t FoundCount() {

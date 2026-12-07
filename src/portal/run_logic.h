@@ -71,11 +71,13 @@ struct RunState {
   std::string done;    // the levels finished so far, "<game>/<level>"
   std::string fallen;  // Nuzlocke: the Skylanders out of health in this run, in the order they fell
   // SkyLocke (skylocke_logic.h), each line written only when set: the Skylanders bought or won, the
-  // shared wallet, the shops' seed and how often they restocked (first level finishes).
+  // shared wallet, the shops' seed, how often they restocked (first level finishes) and the
+  // challenge chosen for the next levels (skylocke_logic.h kChallenges, 0 = Normal).
   std::string owned;
   uint32_t credits = 0;
   uint32_t seed = 0;
   uint32_t round = 0;
+  uint32_t challenge = 0;
 };
 RunState ParseRunState(std::string_view text);
 std::string FormatRunState(const RunState& state);

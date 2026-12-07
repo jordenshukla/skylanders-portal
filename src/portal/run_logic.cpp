@@ -160,6 +160,7 @@ RunState ParseRunState(std::string_view text) {
     if (line.starts_with("credits=")) state.credits = ParseNumber(line.substr(8));
     if (line.starts_with("seed=")) state.seed = ParseNumber(line.substr(5));
     if (line.starts_with("round=")) state.round = ParseNumber(line.substr(6));
+    if (line.starts_with("challenge=")) state.challenge = ParseNumber(line.substr(10));
     start = end + 1;
   }
   return state;
@@ -172,6 +173,7 @@ std::string FormatRunState(const RunState& state) {
   if (state.credits) text += "credits=" + std::to_string(state.credits) + "\n";
   if (state.seed) text += "seed=" + std::to_string(state.seed) + "\n";
   if (state.round) text += "round=" + std::to_string(state.round) + "\n";
+  if (state.challenge) text += "challenge=" + std::to_string(state.challenge) + "\n";
   return text;
 }
 

@@ -300,6 +300,21 @@ enum class Text {
   kClawTries,
   kShopButton,
   kPickStarterNow,
+  kChallengeTab,
+  kChallengeNormal,
+  kChallengeHard,
+  kChallengeBrutal,
+  kChallengeNightmare,
+  kChallengeDamage,
+  kChallengeReward,
+  kChallengeHelp,
+  kChallengeChosen,
+  kChallengeNow,
+  kChallengeSet,
+  kLevelPaid,
+  kParty,
+  kPartyEmpty,
+  kChallengePick,
   kCount,
 };
 
@@ -461,7 +476,7 @@ constexpr const char* kEnglish[] = {
     "%s is back in the run.",
     "Every fallen Skylander comes back: a fresh run in all six games",
     "SkyLocke",
-    "A Nuzlocke with shops: the coins you pick up buy your Skylanders",
+    "A Nuzlocke with shops: finishing levels earns the credits that buy your Skylanders",
     "SkyLocke shop",
     "%u credits: Toy Store, Bargain Bin, claw machine",
     "Credits: %u",
@@ -497,6 +512,21 @@ constexpr const char* kEnglish[] = {
     "%u credits: %u tries",
     "Shop",
     "%s joins your team! Pick it to put it on the portal.",
+    "Challenge",
+    "Normal",
+    "Hard",
+    "Brutal",
+    "Nightmare",
+    "Damage taken: %u %%",
+    "Level reward: %u credits",
+    "Pick how hard your next levels are: your Skylanders take more damage from every hit, and a level finished for the first time pays more credits. A level keeps the challenge it started at.",
+    "Chosen",
+    "This level: %s",
+    "Challenge: %s. It counts from your next level.",
+    "Level complete: +%u credits (%s)",
+    "Party",
+    "Nobody in your party yet: buy a Skylander in the shop.",
+    "Choose",
 };
 constexpr const char* kGerman[] = {
     "MAGISCHES PORTAL",
@@ -667,7 +697,7 @@ constexpr const char* kGerman[] = {
     "%s ist wieder im Durchlauf.",
     "Jeder gefallene Skylander kommt zur\xC3\xBC" "ck: ein neuer Durchlauf in allen sechs Spielen",
     "SkyLocke",
-    "Ein Nuzlocke mit L\xC3\xA4" "den: Deine M\xC3\xBCnzen kaufen deine Skylander",
+    "Ein Nuzlocke mit L\xC3\xA4" "den: Geschaffte Level bringen die Credits f\xC3\xBCr deine Skylander",
     "SkyLocke-Laden",
     "%u Credits: Spielzeugladen, W\xC3\xBC" "htisch, Greifautomat",
     "Credits: %u",
@@ -703,6 +733,21 @@ constexpr const char* kGerman[] = {
     "%u Credits: %u Versuche",
     "Laden",
     "%s ist jetzt in deinem Team! W\xC3\xA4hle ihn, um ihn aufs Portal zu stellen.",
+    "Herausforderung",
+    "Normal",
+    "Schwer",
+    "Brutal",
+    "Albtraum",
+    "Erlittener Schaden: %u %%",
+    "Belohnung pro Level: %u Credits",
+    "W\xC3\xA4hle, wie schwer deine n\xC3\xA4" "chsten Level sind: Deine Skylander erleiden durch jeden Treffer mehr Schaden, und ein zum ersten Mal geschafftes Level bringt mehr Credits. Ein Level beh\xC3\xA4lt die Herausforderung, mit der es begonnen hat.",
+    "Gew\xC3\xA4hlt",
+    "Dieses Level: %s",
+    "Herausforderung: %s. Sie gilt ab deinem n\xC3\xA4" "chsten Level.",
+    "Level geschafft: +%u Credits (%s)",
+    "Party",
+    "Noch niemand in deiner Party: Kaufe einen Skylander im Laden.",
+    "W\xC3\xA4hlen",
 };
 static_assert(std::size(kEnglish) == size_t(Text::kCount));
 static_assert(std::size(kGerman) == size_t(Text::kCount));
@@ -1802,6 +1847,52 @@ class Library {
       item_tab.rows.push_back(std::move(row));
     }
     if (!item_tab.rows.empty()) tabs_.push_back(std::move(item_tab));
+
+    // SkyLocke (the owner's wish, 2026-12-07): one tab, the Party, in place of all the others, with
+    // the Skylanders owned in this run, each bought or won one put there by itself. A row per
+    // element as on a game tab; within one, in the order they joined, the fallen ones last.
+    if (run::SkyLockeOn()) {
+      Tab party;
+      party.title = T(Text::kParty);
+      party.empty_text = Text::kPartyEmpty;
+      std::vector<std::string> owned_keys;
+      for (const std::string& name : run::OwnedNames()) owned_keys.push_back(portal::run::NameKey(name));
+      std::vector<std::pair<size_t, size_t>> members;  // (join order, character)
+      for (size_t i = 0; i < characters_.size(); ++i) {
+        if (characters_[i].item || characters_[i].sidekick || characters_[i].versions.empty()) continue;
+        const auto it = std::find(owned_keys.begin(), owned_keys.end(), portal::run::NameKey(characters_[i].name));
+        if (it != owned_keys.end()) members.emplace_back(size_t(it - owned_keys.begin()), i);
+      }
+      std::sort(members.begin(), members.end());
+      auto fallen = [&](size_t c) {
+        const SkylanderInfo* sky = characters_[c].versions.front().sky;
+        return sky && run::Fallen(*sky);
+      };
+      std::stable_partition(members.begin(), members.end(), [&](const auto& m) { return !fallen(m.second); });
+      for (const auto& [order, c] : members) {
+        auto e = std::find(party.elements.begin(), party.elements.end(), characters_[c].element);
+        if (e == party.elements.end()) {
+          party.elements.push_back(characters_[c].element);
+          party.rows.emplace_back();
+          e = party.elements.end() - 1;
+        }
+        party.rows[size_t(e - party.elements.begin())].push_back(c);
+      }
+      std::vector<size_t> rank(party.elements.size());
+      for (size_t i = 0; i < rank.size(); ++i) rank[i] = i;
+      std::sort(rank.begin(), rank.end(), [&](size_t a, size_t b) {
+        return ElementRank(party.elements[a]) < ElementRank(party.elements[b]);
+      });
+      Tab sorted;
+      sorted.title = party.title;
+      sorted.empty_text = party.empty_text;
+      for (size_t i : rank) {
+        sorted.elements.push_back(party.elements[i]);
+        sorted.rows.push_back(std::move(party.rows[i]));
+      }
+      tabs_.clear();
+      tabs_.push_back(std::move(sorted));
+    }
   }
 
   // The character a figure plays as in this game ("Chop Chop" for Eon's Elite Chop Chop, the
@@ -3422,6 +3513,13 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   void OpenFirstTab() {
     tab_ = element_ = selected_ = scroll_row_ = 0;
     followed_row_ = SIZE_MAX;  // follow the choice again
+    if (!library_.tabs().empty() && !library_.tabs()[0].recent) {
+      // SkyLocke's Party, the only tab: on the Skylander just lifted.
+      for (const LiftedFigure& figure : lifted_) {
+        if (figure.sky && library_.Locate(figure.sky, tab_, element_, selected_)) break;
+      }
+      return;
+    }
     if (!library_.recent().empty()) selected_ = extras_.size();
     if (library_.recent().empty() && extras_.empty() && library_.tabs().size() > 1) {
       tab_ = 1;
@@ -4512,6 +4610,8 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       const ShopTab tab = CurrentShopTab();
       if (tab == ShopTab::kClaw) {
         x += Hint(dl, {x, y}, "A", Rgba(76, 175, 80), T(claw_since_ ? Text::kGrab : Text::kStartClaw), true, "Enter");
+      } else if (tab == ShopTab::kChallenge) {
+        x += Hint(dl, {x, y}, "A", Rgba(76, 175, 80), T(Text::kChallengePick), true, "Enter");
       } else if (tab != ShopTab::kTeam) {
         x += Hint(dl, {x, y}, "A", Rgba(76, 175, 80), T(Text::kBuy), true, "Enter");
       }
@@ -5232,7 +5332,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   // view of the card chosen on the left, the claw machine as a machine, and the player's team.
   // Opened by Back alone (M), from the options, and by itself at a SkyLocke run's start.
 
-  enum class ShopTab { kStarter, kStore, kBargain, kClaw, kTeam };
+  enum class ShopTab { kStarter, kStore, kBargain, kClaw, kChallenge, kTeam };
 
   struct ShopCard {
     std::string name;
@@ -5256,7 +5356,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   std::vector<ShopTab> ShopTabs() const {
     if (!run::ShopOffers(portal::skylocke::Shop::kStarter).empty()) return {ShopTab::kStarter};
-    return {ShopTab::kStore, ShopTab::kBargain, ShopTab::kClaw, ShopTab::kTeam};
+    return {ShopTab::kStore, ShopTab::kBargain, ShopTab::kClaw, ShopTab::kChallenge, ShopTab::kTeam};
   }
 
   ShopTab CurrentShopTab() const {
@@ -5270,6 +5370,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       case ShopTab::kStore: return T(Text::kToyStore);
       case ShopTab::kBargain: return T(Text::kBargainBin);
       case ShopTab::kClaw: return T(Text::kClawMachine);
+      case ShopTab::kChallenge: return T(Text::kChallengeTab);
       case ShopTab::kTeam: return T(Text::kMyTeam);
     }
     return "";
@@ -5283,7 +5384,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   std::vector<ShopCard> ShopCards(ShopTab tab) const {
     std::vector<ShopCard> out;
-    if (tab == ShopTab::kClaw) return out;
+    if (tab == ShopTab::kClaw || tab == ShopTab::kChallenge) return out;
     if (tab == ShopTab::kTeam) {
       for (const std::string& name : run::OwnedNames()) {
         const SkylanderInfo* sky = CharacterFigure(name);
@@ -5308,15 +5409,18 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (a.lb || a.lt) shop_tab_ = (std::min(shop_tab_, tabs.size() - 1) + tabs.size() - 1) % tabs.size();
     if (a.rb || a.rt) shop_tab_ = (std::min(shop_tab_, tabs.size() - 1) + 1) % tabs.size();
     shop_tab_ = std::min(shop_tab_, tabs.size() - 1);
-    if (shop_tab_ != before) {
-      shop_sel_ = 0;
-      shop_scroll_ = 0;
-      claw_since_.reset();
-      claw_result_.reset();
-    }
+    if (shop_tab_ != before) EnterShopTab(tabs[shop_tab_]);
     const ShopTab tab = tabs[shop_tab_];
     if (tab == ShopTab::kClaw) {
       if (a.accept) PressClaw();
+      return;
+    }
+    if (tab == ShopTab::kChallenge) {
+      const size_t count = portal::skylocke::kChallengeCount;
+      if ((a.left || a.up) && shop_sel_ > 0) --shop_sel_;
+      if ((a.right || a.down) && shop_sel_ + 1 < count) ++shop_sel_;
+      shop_sel_ = std::min(shop_sel_, count - 1);
+      if (a.accept) PickChallenge(uint32_t(shop_sel_));
       return;
     }
     const std::vector<ShopCard> cards = ShopCards(tab);
@@ -5328,6 +5432,29 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (a.down && shop_sel_ + cols < cards.size()) shop_sel_ += cols;
     shop_sel_ = std::min(shop_sel_, cards.size() - 1);
     if (a.accept) BuyCard(tab, cards[shop_sel_]);
+  }
+
+  // A shop tab just opened: the first card, on the challenge tab the one chosen.
+  void EnterShopTab(ShopTab tab) {
+    shop_sel_ = tab == ShopTab::kChallenge ? run::ChosenChallenge() : 0;
+    shop_scroll_ = 0;
+    claw_since_.reset();
+    claw_result_.reset();
+  }
+
+  static const char* ChallengeName(uint32_t challenge) {
+    constexpr Text kNames[] = {Text::kChallengeNormal, Text::kChallengeHard, Text::kChallengeBrutal,
+                               Text::kChallengeNightmare};
+    static_assert(std::size(kNames) == portal::skylocke::kChallengeCount);
+    return T(kNames[portal::skylocke::ClampChallenge(challenge)]);
+  }
+
+  void PickChallenge(uint32_t challenge) {
+    if (challenge == run::ChosenChallenge()) return;
+    run::ChooseChallenge(challenge);
+    char line[256];
+    std::snprintf(line, sizeof(line), T(Text::kChallengeSet), ChallengeName(challenge));
+    ShowToast(line, 3.5f);
   }
 
   void BuyCard(ShopTab tab, const ShopCard& card) {
@@ -5395,9 +5522,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       Label(dl, BoldFont(), S(22), {a.x + S(20), CapCentredY(a.y + tab_h / 2, S(22))}, active ? kInk : kDim, title);
       if (ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0) && t != shop_tab_) {
         shop_tab_ = t;
-        shop_sel_ = shop_scroll_ = 0;
-        claw_since_.reset();
-        claw_result_.reset();
+        EnterShopTab(tabs[t]);
       }
       tx = b.x + S(12);
     }
@@ -5422,6 +5547,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (tab == ShopTab::kClaw) {
       DrawClawPanel(dl, prev0, prev1);
       DrawClawMachine(dl, area0, grid1);
+      return;
+    }
+    if (tab == ShopTab::kChallenge) {
+      DrawChallengePanel(dl, prev0, prev1);
+      DrawChallengeCards(dl, area0, grid1);
       return;
     }
     const std::vector<ShopCard> cards = ShopCards(tab);
@@ -5514,6 +5644,80 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     } else {
       Label(dl, BoldFont(), S(22), {q0.x, y}, card.fallen ? Rgba(232, 90, 80) : Rgba(110, 200, 120),
             T(card.fallen ? Text::kFallenLabel : Text::kOwnedLabel));
+    }
+  }
+
+  // The challenge tab's side panel: how it works, and the challenge of the level being played.
+  void DrawChallengePanel(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    const float pad = S(22), w = b.x - a.x - 2 * pad;
+    float y = a.y + pad;
+    OutlinedLabel(dl, TitleFont(), S(34), {a.x + pad, y}, kGold, T(Text::kChallengeTab), S(1.5f));
+    y += S(56);
+    Label(dl, BoldFont(), S(20), {a.x + pad, y}, kWhite, T(Text::kChallengeHelp), w);
+    y += TextSize(BoldFont(), S(20), T(Text::kChallengeHelp), w).y + S(24);
+    if (const std::optional<uint32_t> now = run::LevelChallenge()) {
+      char line[128];
+      std::snprintf(line, sizeof(line), T(Text::kChallengeNow), ChallengeName(*now));
+      Label(dl, BoldFont(), S(22), {a.x + pad, y}, kGold, line, w);
+    }
+  }
+
+  // The challenges as four large cards side by side: the name, skulls for how hard, the damage
+  // taken and the level's credits. The one chosen has a gold frame and a pill.
+  void DrawChallengeCards(ImDrawList* dl, ImVec2 area0, ImVec2 area1) {
+    namespace sl = portal::skylocke;
+    const uint32_t chosen = run::ChosenChallenge();
+    const size_t count = sl::kChallengeCount;
+    shop_sel_ = std::min(shop_sel_, count - 1);
+    const float gap = S(18);
+    const float card_w = std::min(S(240), (area1.x - area0.x - gap * (count - 1)) / count);
+    const float card_h = std::min(S(360), area1.y - area0.y);
+    // Green to red with the difficulty.
+    constexpr ImU32 kTop[] = {IM_COL32(70, 160, 90, 255), IM_COL32(200, 150, 40, 255), IM_COL32(210, 90, 40, 255),
+                              IM_COL32(150, 30, 60, 255)};
+    constexpr ImU32 kBottom[] = {IM_COL32(30, 80, 46, 255), IM_COL32(110, 74, 16, 255), IM_COL32(110, 40, 16, 255),
+                                 IM_COL32(60, 10, 30, 255)};
+    for (size_t i = 0; i < count; ++i) {
+      const ImVec2 a{area0.x + i * (card_w + gap), area0.y};
+      const ImVec2 b{a.x + card_w, a.y + card_h};
+      if (MouseSelects(a, b)) shop_sel_ = i;
+      if (ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) {
+        shop_sel_ = i;
+        PickChallenge(uint32_t(i));
+      }
+      const bool selected = i == shop_sel_, is_chosen = i == chosen;
+      GradientRect(dl, a, b, kTop[i % std::size(kTop)], kBottom[i % std::size(kBottom)], S(18));
+      dl->AddRect(a, b, is_chosen ? kGold : selected ? Rgba(255, 255, 255) : Rgba(255, 255, 255, 60), S(18), 0,
+                  is_chosen || selected ? S(4) : S(2));
+      const float pad = S(16), w = card_w - 2 * pad;
+      float y = a.y + S(18);
+      const char* name = ChallengeName(uint32_t(i));
+      const ImVec2 ns = TextSize(TitleFont(), S(30), name);
+      OutlinedLabel(dl, TitleFont(), S(30), {a.x + (card_w - ns.x) / 2, y}, kWhite, name, S(1.5f));
+      y += S(58);
+      // Skulls: none for Normal, one more for each harder challenge.
+      const float r = S(15);
+      const float sx = a.x + card_w / 2 - (float(i) - 1) * r * 1.3f - r * 1.3f;
+      for (size_t k = 0; k < i; ++k) {
+        const ImVec2 c{sx + k * r * 2.6f + r * 1.3f, y + r};
+        dl->AddCircleFilled(c, r, Rgba(240, 236, 226), 20);
+        dl->AddRectFilled({c.x - r * 0.55f, c.y + r * 0.4f}, {c.x + r * 0.55f, c.y + r * 1.15f}, Rgba(240, 236, 226),
+                          S(2));
+        dl->AddCircleFilled({c.x - r * 0.38f, c.y - r * 0.05f}, r * 0.26f, Rgba(30, 20, 30), 12);
+        dl->AddCircleFilled({c.x + r * 0.38f, c.y - r * 0.05f}, r * 0.26f, Rgba(30, 20, 30), 12);
+      }
+      y += r * 2 + S(30);
+      char line[128];
+      std::snprintf(line, sizeof(line), T(Text::kChallengeDamage), unsigned(sl::kChallenges[i].damage_percent));
+      Label(dl, BoldFont(), S(20), {a.x + pad, y}, kWhite, line, w);
+      y += TextSize(BoldFont(), S(20), line, w).y + S(14);
+      std::snprintf(line, sizeof(line), T(Text::kChallengeReward), unsigned(sl::LevelReward(uint32_t(i))));
+      Label(dl, BoldFont(), S(20), {a.x + pad, y}, kGold, line, w);
+      if (is_chosen) {
+        const char* pill = T(Text::kChallengeChosen);
+        const float pw = PillWidth(pill, 18);
+        Pill(dl, {a.x + (card_w - pw) / 2, b.y - S(40)}, pill, kGold, kInk, 18);
+      }
     }
   }
 
@@ -7390,10 +7594,24 @@ void KeepSkylanderOnWhileMenuOpen(bool keep) { g_keep_on_open.store(keep); }
 void PauseGameWhileMenuOpen(bool pause) { g_pause_with_menu.store(pause); }
 
 void LevelFinished(std::string_view level) {
-  if (!g_app_context || !REXCVAR_GET(run_soul_gems)) return;
+  // SkyLocke too (it pays and restocks here), not only a Soul Gem run.
+  if (!g_app_context || !(REXCVAR_GET(run_soul_gems) || run::SkyLockeOn())) return;
   g_app_context->CallInUIThread([level = std::string(level)] {
-    const std::vector<std::string> freed = run::LevelFinished(level);
-    if (freed.empty()) return;
+    uint32_t credits = 0, challenge = 0;
+    std::string paid;  // one toast for both: a second one would replace the first
+    const std::vector<std::string> freed = run::LevelFinished(level, &credits, &challenge);
+    if (credits > 0) {
+      constexpr Text kNames[] = {Text::kChallengeNormal, Text::kChallengeHard, Text::kChallengeBrutal,
+                                 Text::kChallengeNightmare};
+      char line[256];
+      std::snprintf(line, sizeof(line), T(Text::kLevelPaid), unsigned(credits),
+                    T(kNames[portal::skylocke::ClampChallenge(challenge)]));
+      paid = line;
+    }
+    if (freed.empty()) {
+      if (!paid.empty()) ShowToast(paid, 5.0f);
+      return;
+    }
     // "Bash", "Bash and Zap", "Bash, Zap and Boomer" (German "und").
     std::string names;
     for (size_t i = 0; i < freed.size(); ++i) {
@@ -7402,7 +7620,7 @@ void LevelFinished(std::string_view level) {
     }
     char line[512];
     std::snprintf(line, sizeof(line), T(Text::kLevelFreed), names.c_str());
-    ShowToast(line, 5.0f);
+    ShowToast(paid.empty() ? std::string(line) : paid + "  " + line, 6.0f);
   });
 }
 

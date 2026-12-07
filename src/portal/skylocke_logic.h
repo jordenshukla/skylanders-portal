@@ -11,7 +11,9 @@
 //     Skylander, a miss wins nothing.
 // - At the start of a run one Skylander is free from the Toy Store: four offers, each of another
 //   element, from the Skylanders that may be offered at the start.
-// - Credits are shared by all Skylanders: every coin any of them picks up goes into one wallet.
+// - Credits are shared by all Skylanders, one wallet. They come only from finishing a level for the
+//   first time (the owner's change, 2026-12-07: not from the coins picked up): kLevelCredits, more
+//   for a harder challenge chosen before the level (kChallenges: the Skylanders take more damage).
 // - Switch between owned Skylanders at any time (the portal menu).
 // - A Skylander out of health has fallen (the Nuzlocke, run_rules.h): never playable again, and
 //   never in a shop again.
@@ -29,8 +31,9 @@
 
 namespace skylanders::portal::skylocke {
 
-// The prices and odds, in credits (one credit per gold coin picked up). A Spyro's Adventure level
-// brings roughly 1500 to 3000 gold.
+// The prices and odds, in credits. A level finished for the first time brings kLevelCredits at the
+// Normal challenge.
+inline constexpr uint32_t kLevelCredits = 400;
 inline constexpr uint32_t kTierPrice[] = {0, 300, 600, 1000};  // Toy Store, by tier 1 to 3
 inline constexpr uint32_t kBargainPercent = 50;                 // of the Toy Store price
 inline constexpr uint32_t kClawPrice = 100;
@@ -40,6 +43,21 @@ inline constexpr size_t kStarterOffers = 4;
 // The claw's zone: where on its swing (0 to 1) a grab wins.
 inline constexpr float kClawZoneStart = 0.42f;
 inline constexpr float kClawZoneEnd = 0.58f;
+
+// The challenges a level can be played at: how much of a hit's damage the Skylanders take, in
+// percent, and the level's credits, in percent of kLevelCredits. Chosen in the shop, and taken for a
+// level when it starts (a change in the middle counts from the next level). Index 0 is Normal.
+struct Challenge {
+  uint32_t damage_percent;
+  uint32_t reward_percent;
+};
+inline constexpr Challenge kChallenges[] = {{100, 100}, {150, 150}, {200, 225}, {300, 350}};
+inline constexpr uint32_t kChallengeCount = sizeof(kChallenges) / sizeof(kChallenges[0]);
+
+// A challenge index brought into range (a bad number from the run file: the hardest).
+uint32_t ClampChallenge(uint32_t challenge);
+// The credits a first finish brings at `challenge`.
+uint32_t LevelReward(uint32_t challenge);
 
 // A Skylander the run can sell: its character name and element.
 struct Candidate {

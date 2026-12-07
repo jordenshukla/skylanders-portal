@@ -343,8 +343,10 @@ int main() {
     s.credits = 1234;
     s.seed = 42;
     s.round = 3;
+    s.challenge = 2;
     const RunState after = ParseRunState(FormatRunState(s));
     CHECK(after.owned == "Spyro;Zap" && after.credits == 1234 && after.seed == 42 && after.round == 3);
+    CHECK(after.challenge == 2);
     CHECK(FormatRunState(RunState{}) == "open=\ndone=\n");
     CHECK(ParseRunState("credits=abc\n").credits == 0);
     CHECK(ParseRunState("credits=99999999999\n").credits == 0xFFFFFFFFu);

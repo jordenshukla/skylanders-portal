@@ -92,9 +92,11 @@ void Placed(uint32_t user, const portal::SkylanderInfo& lead);
 bool SoulGemFound(std::string_view skylander, bool from_save = false);
 
 // A level was finished (the game's own signal): the Skylanders its first finish in this run frees,
-// picked at random; empty for a hub, a level finished before, or when none is left. Writes the run
-// file.
-std::vector<std::string> LevelFinished(std::string_view level);
+// picked at random; empty for a hub, a level finished before, or when none is left. In SkyLocke a
+// first finish pays the level's credits: `credits` gets them (0: none) and `challenge` the challenge
+// they were paid at. Writes the run file.
+std::vector<std::string> LevelFinished(std::string_view level, uint32_t* credits = nullptr,
+                                       uint32_t* challenge = nullptr);
 
 // Nuzlocke (run_nuzlocke): a Skylander out of health has fallen for the rest of the run, in all six
 // games (the run file's fallen list). Locked() and LockedMessage() take a fallen one too, so the
@@ -120,13 +122,13 @@ size_t FallenCount();
 bool PermadeathOn();
 
 // SkyLocke (run_skylocke, portal/skylocke_logic.h has the rules): only owned Skylanders are
-// played, bought with credits from every coin picked up. Locked() takes one not owned too.
+// played, bought with the credits first level finishes bring. Locked() takes one not owned too.
 
 // Whether SkyLocke is on.
 bool SkyLockeOn();
 
-// A coin picked up (`amount` gold): into the shared wallet. Any thread, cheap: kept in memory and
-// written with the next purchase, level finish or FlushCredits.
+// Credits into the shared wallet (no longer the coins picked up: a level finish pays, LevelFinished).
+// Any thread, cheap: kept in memory and written with the next purchase, level finish or FlushCredits.
 void AddCredits(uint32_t amount);
 // Writes the credits picked up since the last write. UI thread.
 void FlushCredits();
@@ -159,6 +161,17 @@ uint32_t Round();
 
 // Whether a SkyLocke run is over: nobody owned is standing and the credits buy nothing.
 bool RunIsOver();
+
+// The challenge (portal/skylocke_logic.h kChallenges, 0 = Normal) chosen for the levels to come, and
+// choosing it (writes the run file). A level takes the one chosen when it starts.
+uint32_t ChosenChallenge();
+void ChooseChallenge(uint32_t challenge);
+// The challenge the level being played started at; nothing in a hub, outside SkyLocke, or before the
+// game thread saw the level start.
+std::optional<uint32_t> LevelChallenge();
+// The damage the players' Skylanders take now, in percent of the game's (100 outside SkyLocke and
+// in the hubs). For the game thread, every frame: takes the challenge when a level starts.
+uint32_t DamagePercentNow();
 
 // Starts the run over, for all six games: only the starters, nobody fallen, nothing owned, an empty
 // wallet and new shops. Writes the run file.

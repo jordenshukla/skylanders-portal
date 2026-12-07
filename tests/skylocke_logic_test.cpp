@@ -108,6 +108,16 @@ int main() {
     for (double t = 0; t < 10; t += 0.13) CHECK(ClawPosition(t, 3) >= 0.0f && ClawPosition(t, 3) <= 1.0f);
   }
 
+  // Level credits and challenges: 400 at Normal, more for each harder one, more damage taken.
+  CHECK(LevelReward(0) == 400);
+  CHECK(LevelReward(1) == 600 && LevelReward(2) == 900 && LevelReward(3) == 1400);
+  CHECK(LevelReward(99) == LevelReward(kChallengeCount - 1));
+  CHECK(kChallenges[0].damage_percent == 100);
+  for (uint32_t c = 1; c < kChallengeCount; ++c) {
+    CHECK(LevelReward(c) > LevelReward(c - 1));
+    CHECK(kChallenges[c].damage_percent > kChallenges[c - 1].damage_percent);
+  }
+
   // Standing and the end of a run.
   CHECK(Standing("Spyro;Zap;Hex", "Zap") == std::vector<std::string>({"Spyro", "Hex"}));
   CHECK(!RunOver("", "", 0, 0));                  // no starter taken yet
