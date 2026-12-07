@@ -315,6 +315,7 @@ enum class Text {
   kParty,
   kPartyEmpty,
   kChallengePick,
+  kAllTab,
   kCount,
 };
 
@@ -527,6 +528,7 @@ constexpr const char* kEnglish[] = {
     "Party",
     "Nobody in your party yet: buy a Skylander in the shop.",
     "Choose",
+    "All",
 };
 constexpr const char* kGerman[] = {
     "MAGISCHES PORTAL",
@@ -748,6 +750,7 @@ constexpr const char* kGerman[] = {
     "Party",
     "Noch niemand in deiner Party: Kaufe einen Skylander im Laden.",
     "W\xC3\xA4hlen",
+    "Alle",
 };
 static_assert(std::size(kEnglish) == size_t(Text::kCount));
 static_assert(std::size(kGerman) == size_t(Text::kCount));
@@ -1338,6 +1341,7 @@ struct Tab {
   std::vector<std::string> row_titles;   // items tab: the game of each row
   std::vector<std::vector<size_t>> rows;  // character indices per row
   std::optional<Text> empty_text;         // kept while empty, with this line instead of cards
+  bool all_row = false;                   // the first row is "All", every card of the other rows
 };
 
 std::vector<std::string> AllowedGames() {
@@ -1849,8 +1853,9 @@ class Library {
     if (!item_tab.rows.empty()) tabs_.push_back(std::move(item_tab));
 
     // SkyLocke (the owner's wish, 2026-12-07): one tab, the Party, in place of all the others, with
-    // the Skylanders owned in this run, each bought or won one put there by itself. A row per
-    // element as on a game tab; within one, in the order they joined, the fallen ones last.
+    // the Skylanders owned in this run, each bought or won one put there by itself. Its first row,
+    // All, has every one of them; then a row per element as on a game tab. Within a row, in the
+    // order they joined, the fallen ones last.
     if (run::SkyLockeOn()) {
       Tab party;
       party.title = T(Text::kParty);
@@ -1886,6 +1891,12 @@ class Library {
       Tab sorted;
       sorted.title = party.title;
       sorted.empty_text = party.empty_text;
+      if (!members.empty()) {
+        sorted.all_row = true;
+        sorted.elements.push_back(Element::kNone);
+        sorted.rows.emplace_back();
+        for (const auto& member : members) sorted.rows.back().push_back(member.second);
+      }
       for (size_t i : rank) {
         sorted.elements.push_back(party.elements[i]);
         sorted.rows.push_back(std::move(party.rows[i]));
@@ -4794,8 +4805,10 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   // all fit, only the active row shows its name.
   void DrawRowSelector(ImDrawList* dl, ImVec2 a, float right, const Tab& tab) {
     const float h = S(58);
+    auto is_all = [&](size_t e) { return tab.all_row && e == 0; };
     auto label_of = [&](size_t e) -> std::string {
       if (tab.titled) return tab.row_titles[e];
+      if (is_all(e)) return T(Text::kAllTab);
       // A game tab's row without an element is its traps' (Trap Team on): named so, not "-".
       if (tab.elements[e] == Element::kNone && !tab.rows[e].empty() &&
           library_.characters()[tab.rows[e].front()].versions.front().sky->category == "Traps") {
@@ -4804,8 +4817,8 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       return std::string(ElementLabel(tab.elements[e]));
     };
     auto width_of = [&](size_t e, bool with_label) {
-      const float icon = tab.titled ? S(20) : S(62);
-      return with_label ? icon + TextSize(BoldFont(), S(21), label_of(e)).x + S(22) : S(62);
+      const float icon = tab.titled || is_all(e) ? S(20) : S(62);
+      return with_label || is_all(e) ? icon + TextSize(BoldFont(), S(21), label_of(e)).x + S(22) : S(62);
     };
     float total = 0;
     for (size_t e = 0; e < tab.rows.size(); ++e) total += width_of(e, true) + S(10);
@@ -4814,7 +4827,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     for (size_t e = 0; e < tab.rows.size(); ++e) {
       const Element element = tab.titled ? Element::kNone : tab.elements[e];
       const bool active = e == element_;
-      const bool with_label = all_labels || active;
+      const bool with_label = all_labels || active || is_all(e);
       const float w = width_of(e, with_label);
       if (x + w > right) break;
       const ImVec2 b{x + w, a.y + h};
@@ -4822,12 +4835,12 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
                                             : ElementColor(element, 0.40f, 210),
                         h / 2);
       if (active) dl->AddRect({x, a.y}, b, kGold, h / 2, 0, S(3));
-      if (!tab.titled) {
+      if (!tab.titled && !is_all(e)) {
         DrawElementBadge(dl, {x + h / 2, a.y + h / 2}, S(23), element, active ? 255 : 215);
       }
       if (with_label) {
         Label(dl, BoldFont(), S(21),
-              {x + (tab.titled ? S(20) : S(60)), CapCentredY(a.y + h / 2, S(21))},
+              {x + (tab.titled || is_all(e) ? S(20) : S(60)), CapCentredY(a.y + h / 2, S(21))},
               active ? kInk : kWhite, label_of(e));
       }
       if (ImGui::IsMouseHoveringRect({x, a.y}, b) && ImGui::IsMouseClicked(0) &&
